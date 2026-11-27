@@ -16,6 +16,7 @@
 #include <deki/Scene.h>
 #include <deki/LogSystem.h>
 #include <deki/providers/Memory.h>
+#include <deki/profiling/Profiler.h>
 
 #include <algorithm>
 #include <cmath>
@@ -889,6 +890,7 @@ void SetCurrentDrawView(const DrawView& view)
 
 void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "Standard2DRenderer::Render");
     QuadBlit::SetPendingClear(ctx.buffer, ctx.clear && ctx.clear->run ? ctx.clear : nullptr);
     if (!scene || !ctx.camera || !ctx.buffer)
     {
@@ -2186,6 +2188,7 @@ void Standard2DRenderer::RenderObject(const SortItem& item, const RenderContext&
             RunClear();
         }
         BeforeHook(pass, objCtx);
+        DEKI_PROFILE_SCOPE_C("rendering", pass->Name());
         if (RenderProfiler::IsEnabled())
         {
             const uint64_t start = RenderProfiler::Now();

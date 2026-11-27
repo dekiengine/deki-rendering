@@ -15,6 +15,7 @@
 #include "RenderingProjectSettings.h"
 #include <deki/ProjectSettings.h>
 #include <deki/reflection/SettingsRegistry.h>
+#include <deki/profiling/Profiler.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -373,6 +374,7 @@ bool DekiRenderSystem::TryAdoptDisplayBuffer()
 
 void DekiRenderSystem::Render(Deki::Scene* currentScene)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "DekiRenderSystem::Render");
     if (!currentScene || !m_Renderer)
     {
         return;
@@ -544,6 +546,7 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
 
 bool DekiRenderSystem::RenderOnSink(Deki::Scene* scene, CameraComponent* camera)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "Render on the GPU");
     // Whole frames of a camera that clears: the sink's frame starts from the
     // clear and holds nothing of the last. Strips, and a frame kept to draw
     // over, stay on the CPU.
@@ -717,6 +720,7 @@ bool DekiRenderSystem::MostOfScreen(const DirtyRegion& region) const
 
 bool DekiRenderSystem::RenderChanges(Deki::Scene* scene, CameraComponent* camera)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "Render what changed");
     if (!m_RedrawChanges)
     {
         return false;
@@ -861,6 +865,7 @@ bool DekiRenderSystem::RenderChanges(Deki::Scene* scene, CameraComponent* camera
 
 void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, bool capture)
 {
+    DEKI_PROFILE_SCOPE_C("rendering", "Render in strips");
     // Every strip is sent here, so Engine::PresentFrame has nothing left.
     m_PresentCount = 0;
 

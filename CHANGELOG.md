@@ -11,6 +11,9 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Profiling scopes** on the render system's paths, the 2D renderer and each
+  render pass on each object, by the pass's name: the editor Profiler's
+  Timeline shows where the frame's render time goes.
 - **`GL::TexImage3D`**, optional, for array textures (deki-3d).
 - **Where the GPU ran each stage.** For a timeline, `GpuTimer` timestamps
   each stage on desktop OpenGL 3.3 and puts it on the CPU's steady clock:
