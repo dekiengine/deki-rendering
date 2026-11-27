@@ -20,7 +20,10 @@
 // where a frame's time goes target by target, not draw by draw.
 //
 // Needs desktop OpenGL 3.3 or OpenGL ES with EXT_disjoint_timer_query; where
-// the GPU has neither, it times nothing.
+// the GPU has neither, it times nothing. On OpenGL ES it starts 120 frames
+// after the profiler comes on: the Mali-G31's driver (r20p0) faulted GPU
+// jobs when a game's first frames were timed, and timing that started later
+// never did.
 
 #include "GLApi.h"
 
@@ -68,6 +71,7 @@ private:
     std::vector<GLuint> m_Free;
     std::deque<Query> m_Pending;
     std::vector<const char*> m_Stages;  // begun and not ended, innermost last
+    bool m_Made = false;                // the queries
     Query m_Open;                       // the query running, if id is not 0
 };
 

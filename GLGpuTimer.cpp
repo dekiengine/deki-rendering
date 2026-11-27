@@ -13,9 +13,13 @@ namespace DekiGL
 
 namespace
 {
-// Queries waiting for their results. Results normally come within a few
-// frames; past this many something is wrong, and timing stops.
-constexpr size_t kMostPending = 256;
+// Queries: results normally come within a few frames, so this many is a
+// dozen frames of stages. When all are out, what comes next goes untimed.
+constexpr int kQueries = 128;
+// On OpenGL ES, the frames before the first timed one (GLGpuTimer.h).
+constexpr uint32_t kSettleFrames = 120;
+// A stage longer than this is no time (Collect).
+constexpr uint64_t kMostNs = 1000000000u;
 }  // namespace
 
 GpuTimer::GpuTimer(GLContext& context)
@@ -48,11 +52,11 @@ bool GpuTimer::Begin(const char* name)
     {
         return false;
     }
-    Collect();
-    if (m_Pending.size() >= kMostPending)
+    if (m_Context.IsES() && DekiRendering::RenderProfiler::FrameNumber() < kSettleFrames)
     {
         return false;
     }
+    Collect();
     EndPiece();
     m_Stages.push_back(name);
     StartPiece();
@@ -80,11 +84,18 @@ void GpuTimer::StartPiece()
         return;
     }
     const GL& gl = m_Context.Functions();
+    if (!m_Made)
+    {
+        // A fixed number, made the first time: a GPU far behind leaves
+        // stages untimed rather than piling up queries.
+        m_Made = true;
+        GLuint ids[kQueries] = {};
+        gl.GenQueries(kQueries, ids);
+        m_Free.assign(ids, ids + kQueries);
+    }
     if (m_Free.empty())
     {
-        GLuint ids[8] = {};
-        gl.GenQueries(8, ids);
-        m_Free.insert(m_Free.end(), ids, ids + 8);
+        return;  // all out, the GPU far behind: this piece goes untimed
     }
     m_Open.id = m_Free.back();
     m_Free.pop_back();
@@ -140,7 +151,10 @@ void GpuTimer::Collect()
         }
         uint64_t ns = 0;
         gl.GetQueryObjectui64v(q.id, gl::QUERY_RESULT, &ns);
-        if (!disjoint)
+        // Over a second is no time: on a tiled GPU a stage's end can be
+        // written before its start, when the two fall in different passes
+        // over the frame, and the difference wraps.
+        if (!disjoint && ns <= kMostNs)
         {
             DekiRendering::RenderProfiler::AddGpu(q.name, (ns + 500u) / 1000u, q.frame);
         }

@@ -16,7 +16,8 @@ alongside one that has them.
   lights, and showing the frame with timer queries, read a few frames late so
   nothing waits: `RenderProfiler::TakeGpu`. The Render Profiler window shows
   them above its table for the Play view. Desktop OpenGL 3.3, or OpenGL ES
-  with `EXT_disjoint_timer_query`.
+  with `EXT_disjoint_timer_query`, from 120 frames in: the Mali-G31's driver
+  faulted GPU jobs when a game's first frames were timed.
 - **Versions of a shader use.** `ShaderUse::defines` are set for every
   program of the use, so two uses with the same hooks and text and different
   defines are two versions of one program, both compiled for every `.shader`

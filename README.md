@@ -313,7 +313,14 @@ another is counted apart from it.
 It needs desktop OpenGL 3.3 or OpenGL ES with `EXT_disjoint_timer_query`
 (the Mali-G31 has it). On a tiled GPU the pixels of a target are drawn when
 the GPU moves on from it, so a stage says which target the time went to, not
-which draw.
+which draw. On OpenGL ES timing starts 120 frames after the profiler comes
+on: the Mali-G31's driver faulted GPU jobs when a game's first frames were
+timed.
+
+A GPU whose clock follows its load (the RG40XX H's runs from 420 to
+648 MHz) slows down when there is less to do, so a cheaper frame can take as
+long. Its work is the time times the clock, read from
+`/sys/class/devfreq/*/cur_freq` on Linux.
 
 ### Limits
 
