@@ -97,11 +97,7 @@ void main()
         light = light_1;
         continue;
     }
-    bvec3 _178 = isnan(light);
-    bvec3 _179 = isnan(vec3(2.0));
-    vec3 _180 = min(light, vec3(2.0));
-    vec3 _181 = vec3(_178.x ? vec3(2.0).x : _180.x, _178.y ? vec3(2.0).y : _180.y, _178.z ? vec3(2.0).z : _180.z);
-    fragColor = vec4(vec3(_179.x ? light.x : _181.x, _179.y ? light.y : _181.y, _179.z ? light.z : _181.z) * 0.5, 0.5);
+    fragColor = vec4(min(light, vec3(2.0)) * 0.5, 0.5);
 }
 
 )deki";
@@ -199,11 +195,7 @@ void main()
         light = light_1;
         continue;
     }
-    bvec3 _178 = isnan(light);
-    bvec3 _179 = isnan(vec3(2.0));
-    vec3 _180 = min(light, vec3(2.0));
-    vec3 _181 = vec3(_178.x ? vec3(2.0).x : _180.x, _178.y ? vec3(2.0).y : _180.y, _178.z ? vec3(2.0).z : _180.z);
-    fragColor = vec4(vec3(_179.x ? light.x : _181.x, _179.y ? light.y : _181.y, _179.z ? light.z : _181.z) * 0.5, 0.5);
+    fragColor = vec4(min(light, vec3(2.0)) * 0.5, 0.5);
 }
 
 )deki";
