@@ -3,6 +3,8 @@
 
 #include "ShaderUses.h"
 
+#include <algorithm>
+
 #include <deki-editor/ShaderCompiler.h>
 
 #include <cctype>
@@ -166,6 +168,10 @@ bool CompileShaderUse(const ShaderUse& use, const std::string& source, const std
     program = ShaderProgram{};
     program.use = use.name;
     DekiEditor::ShaderStageText vertex, fragment;
+    for (const std::string& define : use.defines)
+    {
+        request.defines.push_back(define);
+    }
     request.stage = DekiEditor::ShaderStage::Vertex;
     request.entry = use.vertexEntry;
     std::string vertexWarnings, fragmentWarnings;
@@ -208,7 +214,11 @@ bool CompileShaderFile(const std::string& source, const std::string& fileName, S
             if (DefinesFunction(source, hook.name))
             {
                 defined.push_back(hook.name);
-                result.hooks.push_back(hook.name);
+                // Once, though two uses (two versions of a program) share it.
+                if (std::find(result.hooks.begin(), result.hooks.end(), hook.name) == result.hooks.end())
+                {
+                    result.hooks.push_back(hook.name);
+                }
             }
             else if (hook.required)
             {

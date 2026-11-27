@@ -11,6 +11,10 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Versions of a shader use.** `ShaderUse::defines` are set for every
+  program of the use, so two uses with the same hooks and text and different
+  defines are two versions of one program, both compiled for every `.shader`
+  that has the hooks. deki-3d's `mesh` and `mesh-cutout` are one.
 - **A splash screen with the Deki logo.** The `splash` feature shows the
   logo when the game starts, before its startup scene: the icon falls in
   with its eyes squeezed shut, lands, opens them and blinks, the landing

@@ -43,6 +43,10 @@ struct ShaderUse
     std::string tail;  // HLSL after it: the entry points
     std::string vertexEntry = "VertexMain";
     std::string fragmentEntry = "FragmentMain";
+    // Set for every program of this use: two uses with the same hooks and
+    // text and different defines are two versions of one program, each
+    // compiled for every file that has the hooks.
+    std::vector<std::string> defines;
 };
 
 /// Adds `use`, replacing one of the same name.
