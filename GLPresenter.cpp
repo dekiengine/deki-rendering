@@ -6,6 +6,7 @@
 #include "GLPresenter.h"
 
 #include "GLBlitSink.h"
+#include "GLGpuTimer.h"
 #include "ScreenEffect.h"
 #include "deki-rendering/Lighting2D.h"
 #include "deki-rendering/PixelFormat.h"
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
+#include <optional>
 #include <string>
 
 namespace DekiGL
@@ -380,6 +382,7 @@ void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::
         return;  // all transparent
     }
 
+    GpuStage stage(*m_Context, "2D layers");
     const GL& gl = m_Context->Functions();
     const int rows = last - first + 1;
     gl.ActiveTexture(gl::TEXTURE0);
@@ -439,6 +442,9 @@ void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::Co
         return;
     }
     const GL& gl = m_Context->Functions();
+    // Up to the swap, which waits for the screen, not for the GPU.
+    std::optional<GpuStage> stage;
+    stage.emplace(*m_Context, "Show frame");
 
     int windowW = 0, windowH = 0;
     m_Window.drawableSize(m_Window.user, &windowW, &windowH);
@@ -475,6 +481,7 @@ void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::Co
         gl.InvalidateFramebuffer(gl::FRAMEBUFFER, 2, spent);
     }
     gl.BindFramebuffer(gl::FRAMEBUFFER, 0);
+    stage.reset();
     m_Window.swap(m_Window.user);
     m_InFrame = false;
 }
@@ -625,6 +632,7 @@ bool GLPresenter::DrawLight2D(const DekiRendering::Lighting2D& lighting)
     }
     // What is queued lies under the light.
     Flush2D();
+    GpuStage stage(*m_Context, "2D lights");
     const GL& gl = m_Context->Functions();
     const auto& lights = lighting.Lights();
     const int count = static_cast<int>(std::min<size_t>(lights.size(), kMaxLights2D));

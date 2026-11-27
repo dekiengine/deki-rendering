@@ -298,6 +298,23 @@ component. A shader that does not compile is an error in the editor (below).
 Code can also present through an effect of its own
 (`GLPresenter::Present` with an `Effect`).
 
+### Timing the GPU
+
+While the render profiler is on (`RenderProfiler::Enable`: the editor's
+Render Profiler window, a handheld's `profile` file), each context's
+`GpuTimer` times what the GPU spends on each stage of a frame with timer
+queries, read a few frames later so nothing waits for the GPU:
+`RenderProfiler::TakeGpu` has them. The presenter times `2D`, `2D uploads`,
+`2D layers`, `2D lights` and `Show frame`; deki-3d times `3D shadows`,
+`3D meshes` and `3D readback`. Code drawing through the shared context can
+time its own with `GpuStage stage(context, "My pass");`. A stage begun inside
+another is counted apart from it.
+
+It needs desktop OpenGL 3.3 or OpenGL ES with `EXT_disjoint_timer_query`
+(the Mali-G31 has it). On a tiled GPU the pixels of a target are drawn when
+the GPU moves on from it, so a stage says which target the time went to, not
+which draw.
+
 ### Limits
 
 - The CPU frame buffer no longer holds the whole picture: with the 2D on the

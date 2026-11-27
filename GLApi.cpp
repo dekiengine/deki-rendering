@@ -4,6 +4,7 @@
 #ifdef DEKI_CAPABILITY_OPENGL
 
 #include "GLApi.h"
+#include "GLGpuTimer.h"
 
 #include <deki/LogSystem.h>
 
@@ -523,6 +524,15 @@ bool GLContext::LoadFunctions(void* (*load)(const char* name, void* user), void*
     m_GL.ClearDepth = reinterpret_cast<decltype(m_GL.ClearDepth)>(load("glClearDepth", user));
     m_GL.InvalidateFramebuffer =
         reinterpret_cast<decltype(m_GL.InvalidateFramebuffer)>(load("glInvalidateFramebuffer", user));
+    m_GL.GenQueries = reinterpret_cast<decltype(m_GL.GenQueries)>(load("glGenQueries", user));
+    m_GL.DeleteQueries = reinterpret_cast<decltype(m_GL.DeleteQueries)>(load("glDeleteQueries", user));
+    m_GL.BeginQuery = reinterpret_cast<decltype(m_GL.BeginQuery)>(load("glBeginQuery", user));
+    m_GL.EndQuery = reinterpret_cast<decltype(m_GL.EndQuery)>(load("glEndQuery", user));
+    m_GL.GetQueryObjectuiv = reinterpret_cast<decltype(m_GL.GetQueryObjectuiv)>(load("glGetQueryObjectuiv", user));
+    m_GL.GetQueryObjectui64v = reinterpret_cast<decltype(m_GL.GetQueryObjectui64v)>(
+        load(m_IsES ? "glGetQueryObjectui64vEXT" : "glGetQueryObjectui64v", user));
+    m_GL.Flush = reinterpret_cast<decltype(m_GL.Flush)>(load("glFlush", user));
+    m_Timer = std::make_unique<GpuTimer>(*this);
     if (!complete || (!m_GL.ClearDepthf && !m_GL.ClearDepth))
     {
         DEKI_LOG_WARNING("OpenGL: the OpenGL driver lacks functions Deki needs; drawing stays on the CPU");

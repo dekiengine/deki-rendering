@@ -113,5 +113,10 @@
     "Pixels": "ピクセル数",
     "Play view": "プレイビュー",
     "Still": "静止",
-    "Total (us)": "合計 (us)"
+    "Total (us)": "合計 (us)",
+    "No GPU times: nothing was drawn on the GPU, or this GPU cannot time its work.": "GPU の時間はありません。GPU で何も描かれていないか、この GPU は処理時間を計れません。",
+    "GPU, per frame: %.2f ms, over %u frames.": "GPU、1 フレームあたり: %.2f ms (%u フレーム分)。",
+    "GPU stage": "GPU の段階",
+    "GPU (ms)": "GPU (ms)",
+    "Share": "割合"
 }

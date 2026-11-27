@@ -11,6 +11,12 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **What the GPU spends on each stage of a frame.** While the render
+  profiler is on, `DekiGL::GpuTimer` times the 2D, its uploads, layers and
+  lights, and showing the frame with timer queries, read a few frames late so
+  nothing waits: `RenderProfiler::TakeGpu`. The Render Profiler window shows
+  them above its table for the Play view. Desktop OpenGL 3.3, or OpenGL ES
+  with `EXT_disjoint_timer_query`.
 - **Versions of a shader use.** `ShaderUse::defines` are set for every
   program of the use, so two uses with the same hooks and text and different
   defines are two versions of one program, both compiled for every `.shader`
@@ -108,6 +114,8 @@ alongside one that has them.
   takes partial frames.
 
 ### Fixed
+- **The Render Profiler window opens.** It called ImGui without the
+  context the editor hands a package, and faulted on its first frame.
 - **Drawing in strips while redrawing only what changed left old pieces
   on a panel without tear-free sync.** A strip that changed in part was
   drawn only across the change, in a buffer every strip shares, but such

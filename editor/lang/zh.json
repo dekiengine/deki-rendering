@@ -113,5 +113,10 @@
     "Pixels": "像素",
     "Play view": "播放视图",
     "Still": "屏上不动",
-    "Total (us)": "总计 (us)"
+    "Total (us)": "总计 (us)",
+    "No GPU times: nothing was drawn on the GPU, or this GPU cannot time its work.": "没有 GPU 时间：GPU 上没有绘制任何内容，或者这块 GPU 无法计时。",
+    "GPU, per frame: %.2f ms, over %u frames.": "GPU，每帧：%.2f ms，共 %u 帧。",
+    "GPU stage": "GPU 阶段",
+    "GPU (ms)": "GPU (ms)",
+    "Share": "占比"
 }

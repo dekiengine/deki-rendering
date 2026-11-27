@@ -20,6 +20,11 @@ std::map<uint32_t, PathEntry> s_Paths;
 // Keyed by the component (or pass) and its object: a pass draws many.
 std::map<std::pair<const void*, const void*>, ObjectEntry> s_Objects;
 uint32_t s_Frames = 0;
+uint32_t s_FrameNumber = 0;
+std::map<std::string, uint64_t> s_Gpu;
+uint32_t s_GpuFrames = 0;
+uint32_t s_LastGpuFrame = 0;
+bool s_AnyGpuFrame = false;
 
 std::string PathOf(const Deki::Object* object)
 {
@@ -54,6 +59,10 @@ void Enable(Clock clock)
     s_Paths.clear();
     s_Objects.clear();
     s_Frames = 0;
+    s_FrameNumber = 0;
+    s_Gpu.clear();
+    s_GpuFrames = 0;
+    s_AnyGpuFrame = false;
 }
 
 bool IsEnabled()
@@ -95,7 +104,13 @@ void CountFrame()
     if (s_Clock)
     {
         ++s_Frames;
+        ++s_FrameNumber;
     }
+}
+
+uint32_t FrameNumber()
+{
+    return s_FrameNumber;
 }
 
 std::vector<Entry> Take(uint32_t& frames)
@@ -198,6 +213,36 @@ std::vector<ObjectEntry> TakeObjects()
                   return a.measureUs + a.contentUs + a.blitUs > b.measureUs + b.contentUs + b.blitUs;
               });
     s_Objects.clear();
+    return out;
+}
+
+void AddGpu(const char* name, uint64_t us, uint32_t frame)
+{
+    if (!s_Clock || !name)
+    {
+        return;
+    }
+    s_Gpu[name] += us;
+    if (!s_AnyGpuFrame || frame != s_LastGpuFrame)
+    {
+        ++s_GpuFrames;
+        s_LastGpuFrame = frame;
+        s_AnyGpuFrame = true;
+    }
+}
+
+std::vector<GpuEntry> TakeGpu(uint32_t& frames)
+{
+    std::vector<GpuEntry> out;
+    out.reserve(s_Gpu.size());
+    for (const auto& [name, us] : s_Gpu)
+    {
+        out.push_back({ name, us });
+    }
+    std::sort(out.begin(), out.end(), [](const GpuEntry& a, const GpuEntry& b) { return a.us > b.us; });
+    frames = s_GpuFrames;
+    s_Gpu.clear();
+    s_GpuFrames = 0;
     return out;
 }
 

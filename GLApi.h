@@ -83,6 +83,7 @@ constexpr GLenum DEPTH_COMPONENT = 0x1902;
 constexpr GLenum RGBA = 0x1908;
 constexpr GLenum RENDERER = 0x1F01;
 constexpr GLenum VERSION = 0x1F02;
+constexpr GLenum EXTENSIONS = 0x1F03;
 constexpr GLenum NEAREST = 0x2600;
 constexpr GLenum LINEAR = 0x2601;
 constexpr GLenum NEAREST_MIPMAP_NEAREST = 0x2700;
@@ -123,14 +124,20 @@ constexpr GLenum COLOR_ATTACHMENT0 = 0x8CE0;
 constexpr GLenum DEPTH_ATTACHMENT = 0x8D00;
 constexpr GLenum FRAMEBUFFER = 0x8D40;
 constexpr GLenum RENDERBUFFER = 0x8D41;
+// Timer queries (desktop OpenGL 3.3; OpenGL ES through EXT_disjoint_timer_query).
+constexpr GLenum TIME_ELAPSED = 0x88BF;
+constexpr GLenum QUERY_RESULT = 0x8866;
+constexpr GLenum QUERY_RESULT_AVAILABLE = 0x8867;
+constexpr GLenum GPU_DISJOINT = 0x8FBB;
 constexpr GLbitfield DEPTH_BUFFER_BIT = 0x0100;
 constexpr GLbitfield COLOR_BUFFER_BIT = 0x4000;
 }  // namespace gl
 
 /// The entry points, named as in GL without the prefix: GL::DrawElements is
 /// glDrawElements. Every one is set once the context is up, except ClearDepthf
-/// (OpenGL ES and desktop 4.1) and ClearDepth (desktop), of which one is, and
-/// InvalidateFramebuffer (OpenGL ES 3.0, desktop 4.3), which may be null.
+/// (OpenGL ES and desktop 4.1) and ClearDepth (desktop), of which one is,
+/// InvalidateFramebuffer (OpenGL ES 3.0, desktop 4.3), which may be null, and
+/// the queries and Flush, which GpuTimer uses where they are there.
 struct GL
 {
 #define DEKI_GL_FUNCTIONS(X)                                                                                           \
@@ -228,6 +235,14 @@ struct GL
     void(DEKI_GL_APIENTRY* ClearDepthf)(GLfloat depth) = nullptr;
     void(DEKI_GL_APIENTRY* ClearDepth)(GLdouble depth) = nullptr;
     void(DEKI_GL_APIENTRY* InvalidateFramebuffer)(GLenum target, GLsizei count, const GLenum* attachments) = nullptr;
+    void(DEKI_GL_APIENTRY* GenQueries)(GLsizei n, GLuint* ids) = nullptr;
+    void(DEKI_GL_APIENTRY* DeleteQueries)(GLsizei n, const GLuint* ids) = nullptr;
+    void(DEKI_GL_APIENTRY* BeginQuery)(GLenum target, GLuint id) = nullptr;
+    void(DEKI_GL_APIENTRY* EndQuery)(GLenum target) = nullptr;
+    void(DEKI_GL_APIENTRY* GetQueryObjectuiv)(GLuint id, GLenum name, GLuint* value) = nullptr;
+    // glGetQueryObjectui64v, or glGetQueryObjectui64vEXT on OpenGL ES.
+    void(DEKI_GL_APIENTRY* GetQueryObjectui64v)(GLuint id, GLenum name, uint64_t* value) = nullptr;
+    void(DEKI_GL_APIENTRY* Flush)() = nullptr;
 
     void SetClearDepth(float depth) const
     {
@@ -241,6 +256,8 @@ struct GL
         }
     }
 };
+
+class GpuTimer;
 
 /// A context and the functions loaded for it.
 class DEKI_RENDERING_API GLContext
@@ -282,6 +299,9 @@ public:
 
     const GL& Functions() const { return m_GL; }
 
+    /// Times what the GPU spends on each stage of a frame (GLGpuTimer.h).
+    GpuTimer& Timer() { return *m_Timer; }
+
     struct Native;  // the platform's handles (GLApi.cpp)
 
 private:
@@ -294,6 +314,7 @@ private:
     bool m_Lost = false;
     Native* m_Native = nullptr;
     Host m_Host{};  // set for an adopted context
+    std::unique_ptr<GpuTimer> m_Timer;
 };
 
 /// The context every GL user in the program draws in: the window's, once a

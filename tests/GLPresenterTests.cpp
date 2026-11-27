@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -16,8 +17,10 @@
 #include <vector>
 
 #include "deki-rendering/GLApi.h"
+#include "deki-rendering/GLGpuTimer.h"
 #include "deki-rendering/GLPresenter.h"
 #include "deki-rendering/PixelFormat.h"
+#include "deki-rendering/RenderProfiler.h"
 #include "deki-rendering/ShaderAsset.h"
 #include "deki-rendering/editor/ShaderUses.h"
 
@@ -201,3 +204,30 @@ TEST(GLPresenter, AScreenEffectShowsTheFrameThroughItsShader)
 }
 
 #endif  // DEKI_CAPABILITY_OPENGL
+
+// With the render profiler on, what the GPU spends composing layers and
+// showing the frame goes to it by stage.
+TEST(GLPresenter, TheProfilerSeesTheGpusStages)
+{
+    REQUIRE_PRESENTER(presenter);
+    namespace Profiler = DekiRendering::RenderProfiler;
+    if (!presenter->Context().Timer().Supported())
+    {
+        GTEST_SKIP() << "this GPU cannot time its work";
+    }
+    Profiler::Enable([]() -> uint64_t { return 1; });
+    std::vector<uint8_t> below = Filled(10, 20, 30, 255);
+    for (int frame = 0; frame < 10; ++frame)
+    {
+        presenter->Present(below.data(), kW, kH, Deki::ColorFormat::RGB565A8);
+        Profiler::CountFrame();
+    }
+    uint32_t frames = 0;
+    const std::vector<Profiler::GpuEntry> stages = Profiler::TakeGpu(frames);
+    Profiler::Enable(nullptr);
+    EXPECT_GE(frames, 1u);
+    auto has = [&](const char* name)
+    { return std::any_of(stages.begin(), stages.end(), [&](const Profiler::GpuEntry& e) { return e.name == name; }); };
+    EXPECT_TRUE(has("2D layers"));
+    EXPECT_TRUE(has("Show frame"));
+}

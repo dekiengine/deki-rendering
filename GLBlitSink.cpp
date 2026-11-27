@@ -4,6 +4,7 @@
 #ifdef DEKI_CAPABILITY_OPENGL
 
 #include "GLBlitSink.h"
+#include "GLGpuTimer.h"
 
 #include "deki-rendering/PixelFormat.h"
 
@@ -705,6 +706,7 @@ void GLBlitSink::Upload(Texture& texture, const QuadBlit::Source& source)
         }
     }
 
+    GpuStage stage(*m_Presenter.m_Context, "2D uploads");
     const GL& gl = m_Presenter.m_Context->Functions();
     gl.ActiveTexture(gl::TEXTURE0);
     gl.BindTexture(gl::TEXTURE_2D, texture.id);
@@ -801,6 +803,7 @@ void GLBlitSink::Flush()
         m_Runs.clear();
         return;
     }
+    GpuStage stage(*m_Presenter.m_Context, "2D");
     const GL& gl = m_Presenter.m_Context->Functions();
     const int width = m_Presenter.m_Width, height = m_Presenter.m_Height;
     m_Presenter.m_FrameDrawn = true;

@@ -55,6 +55,9 @@ struct Entry
 DEKI_RENDERING_API void AddContent(uint32_t typeId, uint64_t us, const char* name = nullptr);
 DEKI_RENDERING_API void AddBlit(uint32_t typeId, uint64_t us, uint64_t pixels, const char* name = nullptr);
 DEKI_RENDERING_API void CountFrame();
+/// How many frames CountFrame has counted since the profiler came on: which
+/// frame GPU work was for, its results arriving later.
+DEKI_RENDERING_API uint32_t FrameNumber();
 
 /// What was measured since the last call, most expensive first, and over how
 /// many frames; then starts again.
@@ -115,6 +118,23 @@ DEKI_RENDERING_API void AddObjectPass(const void* pass, const char* passName, co
 /// changes, content and drawing together); then starts again. Over the
 /// frames Take counts: call it before Take.
 DEKI_RENDERING_API std::vector<ObjectEntry> TakeObjects();
+
+/// What the GPU spent on one stage of the frames (DekiGL::GpuTimer): the 2D,
+/// the meshes, showing the frame.
+struct GpuEntry
+{
+    std::string name;
+    uint64_t us = 0;
+};
+
+/// `us` of GPU time on stage `name` in frame `frame` (FrameNumber). The
+/// GPU's results come a few frames late, and in order.
+DEKI_RENDERING_API void AddGpu(const char* name, uint64_t us, uint32_t frame);
+
+/// The GPU's stages measured since the last call, most expensive first, and
+/// over how many frames: those the results were for, not Take's. Empty where
+/// nothing was drawn on the GPU or it cannot time its work. Then starts again.
+DEKI_RENDERING_API std::vector<GpuEntry> TakeGpu(uint32_t& frames);
 
 }  // namespace RenderProfiler
 }  // namespace DekiRendering

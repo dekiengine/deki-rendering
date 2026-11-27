@@ -4,14 +4,18 @@
 // Render Profiler: what each object in the scene costs to draw, from the
 // Play view or from a board on a serial port. Each row is one renderer (or one
 // render pass on one object): its share of finding what changed, of making and
-// drawing its pixels, and why its area was drawn again, per frame.
+// drawing its pixels, and why its area was drawn again, per frame. Above them,
+// for the Play view, what the GPU spent on each stage of the frame
+// (GLGpuTimer.h), where it draws any.
 
 #include <deki-editor/DeviceProfile.h>
 #include <deki-editor/EditorUI.h>
 #include <deki-editor/EditorWindow.h>
 #include <deki-editor/Localization.h>
 #include <deki-editor/SerialPorts.h>
+#include <deki/interop/Plugin.h>
 #include "../RenderProfiler.h"
+#include "imgui_internal.h"
 
 #include <algorithm>
 #include <cctype>
@@ -92,6 +96,14 @@ public:
             return;
         }
         m_Since = 0.0f;
+        uint32_t gpuFrames = 0;
+        std::vector<RenderProfiler::GpuEntry> gpu = RenderProfiler::TakeGpu(gpuFrames);
+        m_Gpu.clear();
+        m_GpuFrames = gpuFrames;
+        for (const RenderProfiler::GpuEntry& g : gpu)
+        {
+            m_Gpu.push_back({ g.name, gpuFrames > 0 ? g.us / 1000.0 / gpuFrames : 0.0 });
+        }
         uint32_t frames = 0;
         RenderProfiler::TakePaths();
         std::vector<RenderProfiler::ObjectEntry> objects = RenderProfiler::TakeObjects();
@@ -194,6 +206,10 @@ public:
             m_Filter = filter;
         }
 
+        if (m_Source == Source::PlayView)
+        {
+            DrawGpu(dpi);
+        }
         DrawTable(dpi);
         ui.End();
     }
@@ -288,6 +304,48 @@ private:
             m_Sorted = false;
         }
         m_Job.reset();
+    }
+
+    // What the GPU spent on each stage of a frame, most first.
+    void DrawGpu(float dpi)
+    {
+        if (m_Gpu.empty())
+        {
+            ImGui::TextDisabled("%s",
+                                Tr("No GPU times: nothing was drawn on the GPU, or this GPU cannot time its work."));
+            return;
+        }
+        double total = 0;
+        for (const GpuRow& g : m_Gpu)
+        {
+            total += g.ms;
+        }
+        ImGui::Text(Tr("GPU, per frame: %.2f ms, over %u frames."), total, m_GpuFrames);
+        const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
+        const float height = rowHeight * (static_cast<float>(m_Gpu.size()) + 1.5f);
+        if (!ImGui::BeginTable("RenderProfilerGpu", 3, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg,
+                               ImVec2(0.0f, height)))
+        {
+            return;
+        }
+        ImGui::TableSetupColumn(TrLabel("GPU stage"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(TrLabel("GPU (ms)"), ImGuiTableColumnFlags_WidthFixed, 74.0f * dpi);
+        ImGui::TableSetupColumn(TrLabel("Share"), ImGuiTableColumnFlags_WidthFixed, 160.0f * dpi);
+        ImGui::TableHeadersRow();
+        for (const GpuRow& g : m_Gpu)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(g.name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%.2f", g.ms);
+            ImGui::TableNextColumn();
+            const float share = total > 0 ? static_cast<float>(g.ms / total) : 0.0f;
+            char label[16];
+            std::snprintf(label, sizeof(label), "%.0f%%", share * 100.0f);
+            ImGui::ProgressBar(share, ImVec2(-1.0f, ImGui::GetTextLineHeight()), label);
+        }
+        ImGui::EndTable();
     }
 
     void DrawTable(float dpi)
@@ -407,8 +465,16 @@ private:
         ImGui::EndTable();
     }
 
+    struct GpuRow
+    {
+        std::string name;
+        double ms = 0;  // a frame
+    };
+
     Source m_Source = Source::PlayView;
     bool m_EnabledHere = false;
+    std::vector<GpuRow> m_Gpu;
+    unsigned m_GpuFrames = 0;
     float m_Since = 0.0f;
     std::vector<Row> m_Rows;
     bool m_Sorted = false;
@@ -425,5 +491,25 @@ private:
 REGISTER_EDITOR_WINDOW(RenderProfilerWindow, "Render Profiler", "Rendering/Render Profiler")
 
 }  // namespace DekiEditor
+
+// This window calls ImGui directly, which runs on this DLL's own copy of it.
+// The editor hands that copy its context here; without these the first call
+// reads through a null context.
+extern "C"
+{
+    DEKI_PLUGIN_API void DekiPluginSetImGuiContext(void* context)
+    {
+        ImGui::SetCurrentContext(static_cast<ImGuiContext*>(context));
+        if (context != nullptr)
+        {
+            ImTextInitClassifiers();
+        }
+    }
+
+    DEKI_PLUGIN_API unsigned int DekiPluginGetImGuiContextSize(void)
+    {
+        return sizeof(ImGuiContext);
+    }
+}
 
 #endif  // DEKI_EDITOR
