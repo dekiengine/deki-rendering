@@ -28,14 +28,25 @@
 namespace DekiRendering
 {
 
+/// How a block's error is measured. Eye: colours, red, green and blue
+/// weighted as the eye sees them. Even: data stored as colours, such as an
+/// impostor's normals and depth, where every channel counts the same.
+enum class Etc2Weights : uint8_t
+{
+    Eye = 0,
+    Even = 1,
+};
+
 /// Encodes one block of 16 pixels (RGBA, row by row) into `out`
 /// (Etc2BlockBytes(format) bytes). RGB8 ignores alpha.
-DEKI_RENDERING_API void EncodeEtc2Block(Etc2Format format, const uint8_t rgba[64], uint8_t* out);
+DEKI_RENDERING_API void EncodeEtc2Block(Etc2Format format, const uint8_t rgba[64], uint8_t* out,
+                                        Etc2Weights weights = Etc2Weights::Eye);
 
 /// Encodes an image (`width` * `height` RGBA pixels, rows top first) into
 /// `out` (Etc2ImageBytes(format, width, height) bytes). A block over the edge
 /// repeats the edge's pixels.
-DEKI_RENDERING_API void EncodeEtc2Image(Etc2Format format, const uint8_t* rgba, int width, int height, uint8_t* out);
+DEKI_RENDERING_API void EncodeEtc2Image(Etc2Format format, const uint8_t* rgba, int width, int height, uint8_t* out,
+                                        Etc2Weights weights = Etc2Weights::Eye);
 
 }  // namespace DekiRendering
 

@@ -28,7 +28,11 @@ constexpr int kAlphaModifiers[16][8] = {
 
 // How much each channel's error counts: about the eye's weights for red,
 // green and blue, out of 128.
-constexpr int kWeight[3] = { 38, 75, 15 };
+// Even weights for data (Etc2Weights::Even), out of 128 too. Set for each
+// block on the thread encoding it.
+constexpr int kEyeWeight[3] = { 38, 75, 15 };
+constexpr int kEvenWeight[3] = { 43, 43, 42 };
+thread_local const int* kWeight = kEyeWeight;
 
 struct Pixels
 {
@@ -849,8 +853,9 @@ Pixels Read(const uint8_t (&rgba)[64])
 
 }  // namespace
 
-void EncodeEtc2Block(Etc2Format format, const uint8_t rgba[64], uint8_t* out)
+void EncodeEtc2Block(Etc2Format format, const uint8_t rgba[64], uint8_t* out, Etc2Weights weights)
 {
+    kWeight = weights == Etc2Weights::Even ? kEvenWeight : kEyeWeight;
     uint8_t copy[64];
     std::memcpy(copy, rgba, sizeof(copy));
     const Pixels px = Read(copy);
@@ -863,7 +868,7 @@ void EncodeEtc2Block(Etc2Format format, const uint8_t rgba[64], uint8_t* out)
     EncodeColour(px, out);
 }
 
-void EncodeEtc2Image(Etc2Format format, const uint8_t* rgba, int width, int height, uint8_t* out)
+void EncodeEtc2Image(Etc2Format format, const uint8_t* rgba, int width, int height, uint8_t* out, Etc2Weights weights)
 {
     const int across = (width + 3) / 4;
     const int down = (height + 3) / 4;
@@ -884,7 +889,7 @@ void EncodeEtc2Image(Etc2Format format, const uint8_t* rgba, int width, int heig
                         std::memcpy(block + (y * 4 + x) * 4, rgba + (static_cast<size_t>(sy) * width + sx) * 4, 4);
                     }
                 }
-                EncodeEtc2Block(format, block, out + (static_cast<size_t>(by) * across + bx) * blockBytes);
+                EncodeEtc2Block(format, block, out + (static_cast<size_t>(by) * across + bx) * blockBytes, weights);
             }
         }
     };
