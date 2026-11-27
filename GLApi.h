@@ -73,6 +73,7 @@ constexpr GLenum UNPACK_ALIGNMENT = 0x0CF5;
 constexpr GLenum PACK_ALIGNMENT = 0x0D05;
 constexpr GLenum MAX_TEXTURE_SIZE = 0x0D33;
 constexpr GLenum TEXTURE_2D = 0x0DE1;
+constexpr GLenum TEXTURE_2D_ARRAY = 0x8C1A;
 constexpr GLenum UNSIGNED_BYTE = 0x1401;
 constexpr GLenum SHORT = 0x1402;
 constexpr GLenum UNSIGNED_SHORT = 0x1403;
@@ -243,6 +244,11 @@ struct GL
     // glGetQueryObjectui64v, or glGetQueryObjectui64vEXT on OpenGL ES.
     void(DEKI_GL_APIENTRY* GetQueryObjectui64v)(GLuint id, GLenum name, uint64_t* value) = nullptr;
     void(DEKI_GL_APIENTRY* Flush)() = nullptr;
+    // OpenGL ES 3.0 and desktop 3.3 both have it; optional, as it came later
+    // to this table than the rest (deki-3d's array textures).
+    void(DEKI_GL_APIENTRY* TexImage3D)(GLenum target, GLint level, GLint internalFormat, GLsizei width, GLsizei height,
+                                       GLsizei depth, GLint border, GLenum format, GLenum type,
+                                       const void* pixels) = nullptr;
 
     void SetClearDepth(float depth) const
     {

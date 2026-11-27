@@ -11,6 +11,7 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **`GL::TexImage3D`**, optional, for array textures (deki-3d).
 - **What the GPU spends on each stage of a frame.** While the render
   profiler is on, `DekiGL::GpuTimer` times the 2D, its uploads, layers and
   lights, and showing the frame with timer queries, read a few frames late so
