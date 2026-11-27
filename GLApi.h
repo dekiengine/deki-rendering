@@ -39,6 +39,7 @@ using GLdouble = double;
 using GLbitfield = unsigned int;
 using GLchar = char;
 using GLubyte = unsigned char;
+using GLint64 = int64_t;
 using GLsizeiptr = std::ptrdiff_t;
 
 #if defined(_WIN32)
@@ -130,6 +131,8 @@ constexpr GLenum TIME_ELAPSED = 0x88BF;
 constexpr GLenum QUERY_RESULT = 0x8866;
 constexpr GLenum QUERY_RESULT_AVAILABLE = 0x8867;
 constexpr GLenum GPU_DISJOINT = 0x8FBB;
+// The GPU's clock (desktop OpenGL 3.3), for timestamps.
+constexpr GLenum TIMESTAMP = 0x8E28;
 constexpr GLbitfield DEPTH_BUFFER_BIT = 0x0100;
 constexpr GLbitfield COLOR_BUFFER_BIT = 0x4000;
 }  // namespace gl
@@ -244,6 +247,10 @@ struct GL
     // glGetQueryObjectui64v, or glGetQueryObjectui64vEXT on OpenGL ES.
     void(DEKI_GL_APIENTRY* GetQueryObjectui64v)(GLuint id, GLenum name, uint64_t* value) = nullptr;
     void(DEKI_GL_APIENTRY* Flush)() = nullptr;
+    // Desktop OpenGL 3.3 (3.2 for GetInteger64v): when the GPU reached a
+    // point, for a timeline of its work (GLGpuTimer). Optional.
+    void(DEKI_GL_APIENTRY* QueryCounter)(GLuint id, GLenum target) = nullptr;
+    void(DEKI_GL_APIENTRY* GetInteger64v)(GLenum name, GLint64* value) = nullptr;
     // OpenGL ES 3.0 and desktop 3.3 both have it; optional, as it came later
     // to this table than the rest (deki-3d's array textures).
     void(DEKI_GL_APIENTRY* TexImage3D)(GLenum target, GLint level, GLint internalFormat, GLsizei width, GLsizei height,

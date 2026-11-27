@@ -131,6 +131,25 @@ struct GpuEntry
 /// GPU's results come a few frames late, and in order.
 DEKI_RENDERING_API void AddGpu(const char* name, uint64_t us, uint32_t frame);
 
+/// A GPU stage where it ran: from startUs to endUs on the CPU's steady clock
+/// (std::chrono::steady_clock, in microseconds), for a timeline beside the
+/// CPU's work. Kept only while wanted (WantGpuSpans), and only where the GPU
+/// tells the time (desktop OpenGL 3.3), apart from Enable: a timeline costs
+/// none of the CPU measuring the rest of the profiler does.
+struct GpuSpan
+{
+    const char* name = nullptr;  // static storage
+    uint64_t startUs = 0;
+    uint64_t endUs = 0;
+};
+
+DEKI_RENDERING_API void WantGpuSpans(bool want);
+DEKI_RENDERING_API bool GpuSpansWanted();
+DEKI_RENDERING_API void AddGpuSpan(const char* name, uint64_t startUs, uint64_t endUs);
+/// The spans in since the last call, in the order they ran; then starts
+/// again. Past a few seconds' worth untaken, the oldest go.
+DEKI_RENDERING_API std::vector<GpuSpan> TakeGpuSpans();
+
 /// The GPU's stages measured since the last call, most expensive first, and
 /// over how many frames: those the results were for, not Take's. Empty where
 /// nothing was drawn on the GPU or it cannot time its work. Then starts again.

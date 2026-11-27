@@ -532,6 +532,11 @@ bool GLContext::LoadFunctions(void* (*load)(const char* name, void* user), void*
     m_GL.GetQueryObjectui64v = reinterpret_cast<decltype(m_GL.GetQueryObjectui64v)>(
         load(m_IsES ? "glGetQueryObjectui64vEXT" : "glGetQueryObjectui64v", user));
     m_GL.Flush = reinterpret_cast<decltype(m_GL.Flush)>(load("glFlush", user));
+    if (!m_IsES)
+    {
+        m_GL.QueryCounter = reinterpret_cast<decltype(m_GL.QueryCounter)>(load("glQueryCounter", user));
+        m_GL.GetInteger64v = reinterpret_cast<decltype(m_GL.GetInteger64v)>(load("glGetInteger64v", user));
+    }
     m_GL.TexImage3D = reinterpret_cast<decltype(m_GL.TexImage3D)>(load("glTexImage3D", user));
     m_Timer = std::make_unique<GpuTimer>(*this);
     if (!complete || (!m_GL.ClearDepthf && !m_GL.ClearDepth))

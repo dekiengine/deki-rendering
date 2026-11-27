@@ -12,6 +12,11 @@ alongside one that has them.
 
 ### Added
 - **`GL::TexImage3D`**, optional, for array textures (deki-3d).
+- **Where the GPU ran each stage.** For a timeline, `GpuTimer` timestamps
+  each stage on desktop OpenGL 3.3 and puts it on the CPU's steady clock:
+  `RenderProfiler::WantGpuSpans` and `TakeGpuSpans`, apart from the rest of
+  the render profiler. The editor's Profiler draws them in its Timeline.
+  `GL::QueryCounter` and `GL::GetInteger64v`, optional, desktop only.
 - **What the GPU spends on each stage of a frame.** While the render
   profiler is on, `DekiGL::GpuTimer` times the 2D, its uploads, layers and
   lights, and showing the frame with timer queries, read a few frames late so

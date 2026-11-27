@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <utility>
 
 namespace DekiRendering
@@ -243,6 +244,53 @@ std::vector<GpuEntry> TakeGpu(uint32_t& frames)
     frames = s_GpuFrames;
     s_Gpu.clear();
     s_GpuFrames = 0;
+    return out;
+}
+
+namespace
+{
+// Spans not yet taken; a timeline takes them every frame, so past this many
+// nobody is.
+constexpr size_t kMostSpans = 4096;
+bool s_WantSpans = false;
+std::vector<GpuSpan> s_Spans;
+std::mutex s_SpansMutex;
+}  // namespace
+
+void WantGpuSpans(bool want)
+{
+    std::lock_guard<std::mutex> lock(s_SpansMutex);
+    s_WantSpans = want;
+    if (!want)
+    {
+        s_Spans.clear();
+    }
+}
+
+bool GpuSpansWanted()
+{
+    return s_WantSpans;
+}
+
+void AddGpuSpan(const char* name, uint64_t startUs, uint64_t endUs)
+{
+    std::lock_guard<std::mutex> lock(s_SpansMutex);
+    if (!s_WantSpans || !name)
+    {
+        return;
+    }
+    if (s_Spans.size() >= kMostSpans)
+    {
+        s_Spans.erase(s_Spans.begin(), s_Spans.begin() + kMostSpans / 2);
+    }
+    s_Spans.push_back({ name, startUs, endUs });
+}
+
+std::vector<GpuSpan> TakeGpuSpans()
+{
+    std::lock_guard<std::mutex> lock(s_SpansMutex);
+    std::vector<GpuSpan> out;
+    out.swap(s_Spans);
     return out;
 }
 

@@ -6,6 +6,7 @@
 #include "GLGpuTimer.h"
 #include "RenderProfiler.h"
 
+#include <chrono>
 #include <cstring>
 
 namespace DekiGL
@@ -20,6 +21,14 @@ constexpr int kQueries = 128;
 constexpr uint32_t kSettleFrames = 120;
 // A stage longer than this is no time (Collect).
 constexpr uint64_t kMostNs = 1000000000u;
+// How often the GPU's clock is matched to the CPU's, in microseconds.
+constexpr uint64_t kSyncUs = 250000u;
+
+int64_t SteadyNs()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 }  // namespace
 
 GpuTimer::GpuTimer(GLContext& context)
@@ -46,15 +55,45 @@ bool GpuTimer::Supported()
     return m_Supported == 1;
 }
 
+bool GpuTimer::Stamps() const
+{
+    const GL& gl = m_Context.Functions();
+    return !m_Context.IsES() && gl.QueryCounter && gl.GetInteger64v;
+}
+
+void GpuTimer::Sync()
+{
+    const int64_t cpuNs = SteadyNs();
+    const uint64_t nowUs = static_cast<uint64_t>(cpuNs / 1000);
+    if (m_SyncedUs != 0 && nowUs - m_SyncedUs < kSyncUs)
+    {
+        return;
+    }
+    GLint64 gpuNs = 0;
+    m_Context.Functions().GetInteger64v(gl::TIMESTAMP, &gpuNs);
+    m_OffsetNs = cpuNs - gpuNs;
+    m_SyncedUs = nowUs;
+}
+
 bool GpuTimer::Begin(const char* name)
 {
-    if (!DekiRendering::RenderProfiler::IsEnabled() || !Supported() || m_Context.IsLost())
+    const bool profiling = DekiRendering::RenderProfiler::IsEnabled();
+    const bool spans = DekiRendering::RenderProfiler::GpuSpansWanted();
+    if ((!profiling && !spans) || !Supported() || m_Context.IsLost())
     {
         return false;
+    }
+    if (!profiling && !Stamps())
+    {
+        return false;  // a timeline alone, where the GPU cannot tell the time
     }
     if (m_Context.IsES() && DekiRendering::RenderProfiler::FrameNumber() < kSettleFrames)
     {
         return false;
+    }
+    if (spans && Stamps())
+    {
+        Sync();
     }
     Collect();
     EndPiece();
@@ -71,7 +110,8 @@ void GpuTimer::End()
     }
     EndPiece();
     m_Stages.pop_back();
-    if (!m_Stages.empty() && DekiRendering::RenderProfiler::IsEnabled())
+    if (!m_Stages.empty() &&
+        (DekiRendering::RenderProfiler::IsEnabled() || DekiRendering::RenderProfiler::GpuSpansWanted()))
     {
         StartPiece();
     }
@@ -93,15 +133,28 @@ void GpuTimer::StartPiece()
         gl.GenQueries(kQueries, ids);
         m_Free.assign(ids, ids + kQueries);
     }
-    if (m_Free.empty())
+    const bool stamps = Stamps();
+    if (m_Free.size() < (stamps ? 2u : 1u))
     {
         return;  // all out, the GPU far behind: this piece goes untimed
     }
     m_Open.id = m_Free.back();
     m_Free.pop_back();
+    if (stamps)
+    {
+        m_Open.end = m_Free.back();
+        m_Free.pop_back();
+    }
     m_Open.name = m_Stages.back();
     m_Open.frame = DekiRendering::RenderProfiler::FrameNumber();
-    gl.BeginQuery(gl::TIME_ELAPSED, m_Open.id);
+    if (stamps)
+    {
+        gl.QueryCounter(m_Open.id, gl::TIMESTAMP);
+    }
+    else
+    {
+        gl.BeginQuery(gl::TIME_ELAPSED, m_Open.id);
+    }
 }
 
 void GpuTimer::EndPiece()
@@ -113,7 +166,14 @@ void GpuTimer::EndPiece()
     if (!m_Context.IsLost())
     {
         const GL& gl = m_Context.Functions();
-        gl.EndQuery(gl::TIME_ELAPSED);
+        if (m_Open.end)
+        {
+            gl.QueryCounter(m_Open.end, gl::TIMESTAMP);
+        }
+        else
+        {
+            gl.EndQuery(gl::TIME_ELAPSED);
+        }
         // The end reaches the GPU now, not with whatever is sent next: a
         // desktop GPU idle in between would count the wait. Not on OpenGL
         // ES, where sending it would split a tiled GPU's pass over the frame.
@@ -144,21 +204,43 @@ void GpuTimer::Collect()
     {
         const Query& q = m_Pending.front();
         GLuint available = 0;
-        gl.GetQueryObjectuiv(q.id, gl::QUERY_RESULT_AVAILABLE, &available);
+        gl.GetQueryObjectuiv(q.end ? q.end : q.id, gl::QUERY_RESULT_AVAILABLE, &available);
         if (!available)
         {
             break;  // in order: the ones after are not in either
         }
         uint64_t ns = 0;
-        gl.GetQueryObjectui64v(q.id, gl::QUERY_RESULT, &ns);
+        uint64_t start = 0;
+        if (q.end)
+        {
+            uint64_t end = 0;
+            gl.GetQueryObjectui64v(q.id, gl::QUERY_RESULT, &start);
+            gl.GetQueryObjectui64v(q.end, gl::QUERY_RESULT, &end);
+            ns = end - start;
+        }
+        else
+        {
+            gl.GetQueryObjectui64v(q.id, gl::QUERY_RESULT, &ns);
+        }
         // Over a second is no time: on a tiled GPU a stage's end can be
         // written before its start, when the two fall in different passes
         // over the frame, and the difference wraps.
         if (!disjoint && ns <= kMostNs)
         {
             DekiRendering::RenderProfiler::AddGpu(q.name, (ns + 500u) / 1000u, q.frame);
+            if (q.end && m_SyncedUs != 0)
+            {
+                const int64_t startNs = static_cast<int64_t>(start) + m_OffsetNs;
+                const int64_t endNs = startNs + static_cast<int64_t>(ns);
+                DekiRendering::RenderProfiler::AddGpuSpan(q.name, static_cast<uint64_t>(startNs / 1000),
+                                                          static_cast<uint64_t>(endNs / 1000));
+            }
         }
         m_Free.push_back(q.id);
+        if (q.end)
+        {
+            m_Free.push_back(q.end);
+        }
         m_Pending.pop_front();
     }
 }

@@ -19,6 +19,12 @@
 // drawing into one costs can land in the stage that moves on: the stages say
 // where a frame's time goes target by target, not draw by draw.
 //
+// For a timeline (RenderProfiler::WantGpuSpans) it also says where each
+// piece ran, on the CPU's steady clock: on desktop OpenGL 3.3 each piece is
+// two timestamps rather than a time elapsed, and the GPU's clock is matched to
+// the CPU's every quarter second. A timeline alone needs nothing else of the
+// render profiler on.
+//
 // Needs desktop OpenGL 3.3 or OpenGL ES with EXT_disjoint_timer_query; where
 // the GPU has neither, it times nothing. On OpenGL ES it starts 120 frames
 // after the profiler comes on: the Mali-G31's driver (r20p0) faulted GPU
@@ -55,7 +61,8 @@ public:
 private:
     struct Query
     {
-        GLuint id = 0;
+        GLuint id = 0;   // the time elapsed, or with `end` the start's timestamp
+        GLuint end = 0;  // the end's timestamp, when timestamped
         const char* name = nullptr;
         uint32_t frame = 0;
     };
@@ -65,6 +72,10 @@ private:
     void EndPiece();
     /// Hands the results that are in to the render profiler.
     void Collect();
+    /// Whether pieces are timestamped: desktop OpenGL 3.3.
+    bool Stamps() const;
+    /// Matches the GPU's clock to the CPU's, if it has not been lately.
+    void Sync();
 
     GLContext& m_Context;
     int m_Supported = -1;  // not asked yet
@@ -73,6 +84,8 @@ private:
     std::vector<const char*> m_Stages;  // begun and not ended, innermost last
     bool m_Made = false;                // the queries
     Query m_Open;                       // the query running, if id is not 0
+    int64_t m_OffsetNs = 0;             // the CPU's steady clock less the GPU's, in ns
+    uint64_t m_SyncedUs = 0;            // when m_OffsetNs was last measured; 0 never
 };
 
 /// Times what the GPU does in the scope as `name`.
