@@ -118,5 +118,9 @@
     "GPU, per frame: %.2f ms, over %u frames.": "GPU, 프레임당: %.2f ms, %u프레임 측정.",
     "GPU stage": "GPU 단계",
     "GPU (ms)": "GPU (ms)",
-    "Share": "비율"
+    "Share": "비율",
+    "Sky And Ground": "하늘과 지면",
+    "Ground Color": "지면 색",
+    "Lights what faces up in the colour and what faces down in the ground colour, and what is between by how far it faces up: the light of a sky over the ground. Off, it lights everything the same. 2D is lit by the two halfway.": "위를 향한 면은 이 색으로, 아래를 향한 면은 지면 색으로 비추고, 그 사이는 위를 향한 정도에 따라 섞습니다. 땅 위 하늘의 빛입니다. 끄면 모든 것을 똑같이 비춥니다. 2D는 둘의 중간으로 비춥니다.",
+    "The light from below, off the ground, at the same intensity.": "지면에서 되돌아오는 아래쪽의 빛입니다. 세기는 같습니다."
 }

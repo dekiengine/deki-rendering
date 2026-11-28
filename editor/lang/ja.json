@@ -118,5 +118,9 @@
     "GPU, per frame: %.2f ms, over %u frames.": "GPU、1 フレームあたり: %.2f ms (%u フレーム分)。",
     "GPU stage": "GPU の段階",
     "GPU (ms)": "GPU (ms)",
-    "Share": "割合"
+    "Share": "割合",
+    "Sky And Ground": "空と地面",
+    "Ground Color": "地面の色",
+    "Lights what faces up in the colour and what faces down in the ground colour, and what is between by how far it faces up: the light of a sky over the ground. Off, it lights everything the same. 2D is lit by the two halfway.": "上を向いた面をこの色で、下を向いた面を地面の色で照らし、その間は上を向いている度合いで混ぜます。地面の上に広がる空の光です。オフにするとすべてを同じに照らします。2D は二つの中間で照らされます。",
+    "The light from below, off the ground, at the same intensity.": "地面から返ってくる下からの光です。強さは同じです。"
 }
