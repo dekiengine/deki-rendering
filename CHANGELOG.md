@@ -11,6 +11,12 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Frame Debugger** (Tools > Rendering): one frame of the Play view taken
+  apart step by step: each renderer, pass and clear in the order it drew,
+  the picture as it was after any of them with what it changed outlined,
+  and what drew it. `FrameDebug.h` takes the frame; a package says what it
+  drew with `FrameDebug::AddStep`, into the frame or a picture of its own.
+  Nothing of it is built into a game.
 - **Profiling scopes** on the render system's paths, the 2D renderer and each
   render pass on each object, by the pass's name: the editor Profiler's
   Timeline shows where the frame's render time goes.

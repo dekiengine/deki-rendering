@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <deki/Engine.h>
@@ -23,6 +24,7 @@
 #include "CameraComponent.h"
 #include "DekiRenderSystem.h"
 #include "DirtyRegion.h"
+#include "FrameDebug.h"
 #include "PixelFormat.h"
 #include "RendererComponent.h"
 #include "RenderProfiler.h"
@@ -1003,4 +1005,59 @@ TEST(RedrawChanges, TheProfilerBreaksTheFrameDownByObject)
     mover->GetOwner()->SetX(0.5f);
     f.Frame();
     EXPECT_TRUE(RenderProfiler::TakeObjects().empty());
+}
+
+// The Frame Debugger's frame: drawn whole even where only changes are drawn,
+// each square a step in the order drawn, and the steps replayed give the frame
+// that was shown. The frames after it draw as before.
+TEST(RedrawChanges, TheFrameDebuggerTakesAFrameApart)
+{
+    Fixture f(Mode::WholeFrames);
+    f.Add("still", 0.2f, -0.1f, 0x07E0);
+    f.Add("glass", 0.0f, 0.0f, 0xFFE0, 5)->alpha = 120;
+    Square* mover = f.Add("mover", -1.5f, 0.6f, 0xF800, 2);
+    f.Frame();
+
+    FrameDebug::Request();
+    EXPECT_TRUE(FrameDebug::Requested());
+    f.Frame();
+    EXPECT_TRUE(f.Shows());
+    FrameDebug::Capture capture;
+    ASSERT_TRUE(FrameDebug::TakeCapture(capture));
+    EXPECT_FALSE(FrameDebug::TakeCapture(capture)) << "taken once";
+
+    std::vector<std::string> objects;
+    bool cleared = false;
+    for (const FrameDebug::Step& s : capture.steps)
+    {
+        EXPECT_EQ(s.target, "Frame");
+        cleared = cleared || s.name == "Clear";
+        if (!s.object.empty() && s.name != "Clear")
+        {
+            objects.push_back(s.object);
+        }
+    }
+    EXPECT_TRUE(cleared);
+    const std::vector<std::string> order = { "still", "mover", "glass" };
+    EXPECT_EQ(objects, order) << "each square a step, in the order drawn";
+
+    // The last step replayed is the frame shown.
+    std::vector<uint8_t> rgba;
+    ASSERT_TRUE(FrameDebug::Replay(capture, "Frame", capture.steps.size() - 1, rgba));
+    ASSERT_EQ(rgba.size(), static_cast<size_t>(kW) * kH * 4);
+    int differ = 0;
+    for (int i = 0; i < kW * kH; ++i)
+    {
+        uint8_t r = 0, g = 0, b = 0;
+        DekiPixel::UnpackRGB565(DekiPixel::Load565(&f.display.frame[static_cast<size_t>(i) * 2]), r, g, b);
+        differ += rgba[i * 4] != r || rgba[i * 4 + 1] != g || rgba[i * 4 + 2] != b || rgba[i * 4 + 3] != 255;
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_FALSE(FrameDebug::Replay(capture, "3D", 0, rgba)) << "no such picture";
+
+    // After it, changes are drawn as before.
+    mover->GetOwner()->SetX(0.4f);
+    f.Frame();
+    EXPECT_TRUE(f.Shows());
+    EXPECT_FALSE(FrameDebug::Capturing());
 }

@@ -1,4 +1,5 @@
 #include "DekiRenderSystem.h"
+#include "FrameDebug.h"
 #include "RenderProfiler.h"
 #include "DekiRenderer.h"
 #include "PixelFormat.h"
@@ -511,12 +512,16 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
         }
     }
 
-    if (RenderOnSink(currentScene, camera))
+    // The frame the Frame Debugger asked for is drawn whole, on the CPU,
+    // and cleared before anything draws, so each step shows on its own.
+    const bool debugging = FrameDebug::TakeRequest();
+
+    if (!debugging && RenderOnSink(currentScene, camera))
     {
         return;
     }
 
-    if (RenderChanges(currentScene, camera))
+    if (!debugging && RenderChanges(currentScene, camera))
     {
         return;
     }
@@ -529,10 +534,24 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
     m_ClearRects = nullptr;
     const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this,
                                   &DekiRenderSystem::ClearPixel, &DekiRenderSystem::ClearColour };
-    const bool lazily = camera->clearEveryFrame && m_Renderer->ClearsLazily();
+    const bool lazily = camera->clearEveryFrame && m_Renderer->ClearsLazily() && !debugging;
+    if (debugging)
+    {
+        FrameDebug::BeginFrame();
+        FrameDebug::AddStep("Frame", m_RenderBuffer, m_ScreenWidth, m_ScreenHeight, m_ColorFormat, "The last frame",
+                            nullptr);
+    }
     if (camera->clearEveryFrame && !lazily)
     {
         ClearFrame();
+        if (debugging)
+        {
+            char colour[16];
+            std::snprintf(colour, sizeof(colour), "#%02X%02X%02X", camera->clearColor.r, camera->clearColor.g,
+                          camera->clearColor.b);
+            FrameDebug::AddStep("Frame", m_RenderBuffer, m_ScreenWidth, m_ScreenHeight, m_ColorFormat, "Clear",
+                                camera->GetOwner(), { { "Colour", colour } }, true);
+        }
     }
 
     RenderProfiler::CountFrame();
@@ -540,6 +559,10 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
     RenderContext ctx{ camera, m_RenderBuffer, m_ScreenWidth, m_ScreenHeight, m_ColorFormat };
     ctx.clear = lazily ? &deferred : nullptr;
     m_Renderer->Render(currentScene, ctx);
+    if (debugging)
+    {
+        FrameDebug::EndFrame();
+    }
     m_PresentCount = -1;
     m_ForceFull = false;
 }

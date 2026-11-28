@@ -14,7 +14,9 @@
 
 #include <cstdint>
 #include <deque>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Deki
@@ -150,6 +152,10 @@ private:
     int m_SortDepth = 0;
     std::vector<SortItem>& SortListForDepth(int depth);
     static void SortItems(std::vector<SortItem>& items);
+    // A step of the frame the Frame Debugger takes (FrameDebug.h), into the
+    // picture `ctx` draws into.
+    void DebugStep(const RenderContext& ctx, const char* name, const Deki::Object* obj,
+                   std::vector<std::pair<std::string, std::string>> details);
 
     void CollectSortableItems(Deki::Object* obj, std::vector<SortItem>& items);
 

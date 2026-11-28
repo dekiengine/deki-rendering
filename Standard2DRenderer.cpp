@@ -1,4 +1,5 @@
 #include "Standard2DRenderer.h"
+#include "FrameDebug.h"
 
 #include <deki/assets/AssetManager.h>
 #include "Fingerprint.h"
@@ -1041,12 +1042,20 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
     // With nothing drawn, the clear colour is all there is.
     LightBefore(nullptr, frameCtx);
     RunClear();
+    if (FrameDebug::Capturing())
+    {
+        DebugStep(frameCtx, "Lights", nullptr, {});
+    }
 
     // Post-frame composites (e.g. screen-space overlays).
     for (auto it = m_EndPasses.rbegin(); it != m_EndPasses.rend(); ++it)
     {
         (*it)->EndFrame(frameCtx);
         AfterHook(*it);
+        if (FrameDebug::Capturing())
+        {
+            DebugStep(frameCtx, (*it)->Name(), nullptr, {});
+        }
     }
     SetCurrentDrawView({});
 
@@ -2068,6 +2077,18 @@ bool Standard2DRenderer::OutsidePart(const Deki::Rect& area, const RenderContext
     return area.bottom <= top || area.top >= bottom || area.right <= left || area.left >= right;
 }
 
+void Standard2DRenderer::DebugStep(const RenderContext& ctx, const char* name, const Deki::Object* obj,
+                                   std::vector<FrameDebug::Detail> details)
+{
+    // Only a whole picture: a strip or a part of one cannot be shown alone.
+    if (ctx.viewHeight != 0 && ctx.viewHeight != ctx.height)
+    {
+        return;
+    }
+    const char* target = ctx.buffer == m_FrameBuffer ? "Frame" : ctx.buffer == m_Layer.Data() ? "Lit layer" : "Picture";
+    FrameDebug::AddStep(target, ctx.buffer, ctx.width, ctx.height, ctx.format, name, obj, std::move(details));
+}
+
 void Standard2DRenderer::RenderObject(const SortItem& item, const RenderContext& ctx, int32_t planIndex)
 {
     // Replaying a part of the frame (or a strip), an object whose only
@@ -2142,6 +2163,16 @@ void Standard2DRenderer::RenderObject(const SortItem& item, const RenderContext&
     {
         ExecuteBuiltins(item, objCtx, planIndex >= 0 ? &m_Plan[planIndex].geo : nullptr);
     }
+    if (FrameDebug::Capturing() && item.renderer)
+    {
+        const Deki::ComponentTypeInfo* info = item.renderer->GetTypeInfo();
+        std::vector<FrameDebug::Detail> details = { { "Sorting order", std::to_string(item.order) } };
+        if (item.piece != kNoPiece)
+        {
+            details.push_back({ "Piece", std::to_string(item.piece) });
+        }
+        DebugStep(objCtx, info && info->shortName ? info->shortName : "Renderer", obj, std::move(details));
+    }
 
     // Phase 3: Execute passes (tilemap draw, etc.). Recording, each says
     // whether it wants the object; replaying, only those that did run.
@@ -2202,6 +2233,10 @@ void Standard2DRenderer::RenderObject(const SortItem& item, const RenderContext&
             pass->Execute(obj, objCtx);
         }
         AfterHook(pass);
+        if (FrameDebug::Capturing())
+        {
+            DebugStep(objCtx, pass->Name(), obj, {});
+        }
     }
 
     // Phase 4: the sorted children, with objCtx, so they inherit any buffer
