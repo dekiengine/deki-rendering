@@ -65,6 +65,7 @@ private:
         GLuint end = 0;  // the end's timestamp, when timestamped
         const char* name = nullptr;
         uint32_t frame = 0;
+        bool span = false;  // begun while a timeline was wanted
     };
 
     /// Starts a query for the stage begun last.

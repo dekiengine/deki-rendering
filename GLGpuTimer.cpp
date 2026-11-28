@@ -147,6 +147,7 @@ void GpuTimer::StartPiece()
     }
     m_Open.name = m_Stages.back();
     m_Open.frame = DekiRendering::RenderProfiler::FrameNumber();
+    m_Open.span = DekiRendering::RenderProfiler::GpuSpansWanted();
     if (stamps)
     {
         gl.QueryCounter(m_Open.id, gl::TIMESTAMP);
@@ -228,7 +229,7 @@ void GpuTimer::Collect()
         if (!disjoint && ns <= kMostNs)
         {
             DekiRendering::RenderProfiler::AddGpu(q.name, (ns + 500u) / 1000u, q.frame);
-            if (q.end && m_SyncedUs != 0)
+            if (q.end && q.span && m_SyncedUs != 0)
             {
                 const int64_t startNs = static_cast<int64_t>(start) + m_OffsetNs;
                 const int64_t endNs = startNs + static_cast<int64_t>(ns);
