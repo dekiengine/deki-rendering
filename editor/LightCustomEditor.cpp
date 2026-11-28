@@ -115,6 +115,11 @@ public:
         switch (light->type)
         {
             case LightType::Ambient:
+                ui.PropertyField("skyAndGround");
+                if (light->skyAndGround)
+                {
+                    ui.PropertyField("groundColor");
+                }
                 break;
             case LightType::Directional:
                 ui.PropertyField("yaw");

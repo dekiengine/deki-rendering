@@ -52,7 +52,8 @@ bool Light::Shines() const
     {
         return false;
     }
-    if (color.r == 0 && color.g == 0 && color.b == 0)
+    const Deki::Color below = FromBelow();
+    if (color.r == 0 && color.g == 0 && color.b == 0 && below.r == 0 && below.g == 0 && below.b == 0)
     {
         return false;
     }

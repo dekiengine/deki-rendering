@@ -11,6 +11,10 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **Ambient light by sky and ground**: an ambient Light's Sky And Ground
+  lights what faces up in its colour and what faces down in its new Ground
+  Color, blended by how far a surface faces up (`Light::FromBelow`). 2D is
+  lit by the two halfway.
 - **Frame Debugger** (Tools > Rendering): one frame of the Play view taken
   apart step by step: each renderer, pass and clear in the order it drew,
   the picture as it was after any of them with what it changed outlined,

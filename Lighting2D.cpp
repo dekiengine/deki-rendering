@@ -360,9 +360,11 @@ void Lighting2D::Build(const Deki::Scene* scene, const FrameCamera& cam, int32_t
         {
             continue;
         }
-        const float r = light->color.r / 255.0f * light->intensity;
-        const float g = light->color.g / 255.0f * light->intensity;
-        const float b = light->color.b / 255.0f * light->intensity;
+        // An ambient light by sky and ground lights 2D by the two halfway.
+        const Deki::Color below = light->FromBelow();
+        const float r = (light->color.r + below.r) / 510.0f * light->intensity;
+        const float g = (light->color.g + below.g) / 510.0f * light->intensity;
+        const float b = (light->color.b + below.b) / 510.0f * light->intensity;
         if (light->type == LightType::Ambient || light->type == LightType::Directional)
         {
             // 2D has no surface to face a light, so a far light lights it

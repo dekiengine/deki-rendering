@@ -36,7 +36,8 @@ enum class LightType : uint8_t
 ///
 /// A pixel is its colour times the light reaching it: the ambient lights,
 /// plus each other light by how near it is and, on a mesh, how much the
-/// surface faces it. Light adds up to twice a colour, so a lamp can brighten
+/// surface faces it. An ambient light can light by sky and ground: its colour
+/// from above, its ground colour from below. Light adds up to twice a colour, so a lamp can brighten
 /// as well as reveal. A scene with no Light is not lit at all: everything
 /// draws in its own colours, as without this component.
 ///
@@ -73,6 +74,18 @@ public:
     DEKI_RANGE(0, 8)
     DEKI_EXPORT
     float intensity = 1.0f;
+
+    DEKI_TOOLTIP("Lights what faces up in the colour and what faces down in the ground colour, and what is "
+                 "between by how far it faces up: the light of a sky over the ground. Off, it lights everything "
+                 "the same. 2D is lit by the two halfway.")
+    DEKI_VISIBLE_WHEN(type, Ambient)
+    DEKI_EXPORT
+    bool skyAndGround = false;
+
+    DEKI_TOOLTIP("The light from below, off the ground, at the same intensity.")
+    DEKI_VISIBLE_WHEN(type, Ambient)
+    DEKI_EXPORT
+    Deki::Color groundColor = Deki::Color(255, 255, 255);
 
     DEKI_TOOLTIP("How far the light reaches, in meters. It fades to nothing there.")
     DEKI_UNIT(Distance)
@@ -136,6 +149,10 @@ public:
     /// Whether the light reaches anything: its object is active, it has some
     /// intensity and colour, and a point or spot has a range.
     bool Shines() const;
+
+    /// The light from below: the ground colour where an ambient light lights
+    /// by sky and ground, otherwise its colour.
+    Deki::Color FromBelow() const { return type == LightType::Ambient && skyAndGround ? groundColor : color; }
 
     /// Every Light whose object is active and in `scene` (or persistent), in
     /// the order they were made. Lighting is on while there is one, even one
