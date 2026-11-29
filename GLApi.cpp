@@ -538,6 +538,8 @@ bool GLContext::LoadFunctions(void* (*load)(const char* name, void* user), void*
         m_GL.GetInteger64v = reinterpret_cast<decltype(m_GL.GetInteger64v)>(load("glGetInteger64v", user));
     }
     m_GL.TexImage3D = reinterpret_cast<decltype(m_GL.TexImage3D)>(load("glTexImage3D", user));
+    m_GL.GetProgramBinary = reinterpret_cast<decltype(m_GL.GetProgramBinary)>(load("glGetProgramBinary", user));
+    m_GL.ProgramBinary = reinterpret_cast<decltype(m_GL.ProgramBinary)>(load("glProgramBinary", user));
     m_Timer = std::make_unique<GpuTimer>(*this);
     if (!complete || (!m_GL.ClearDepthf && !m_GL.ClearDepth))
     {

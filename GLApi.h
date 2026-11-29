@@ -256,6 +256,12 @@ struct GL
     void(DEKI_GL_APIENTRY* TexImage3D)(GLenum target, GLint level, GLint internalFormat, GLsizei width, GLsizei height,
                                        GLsizei depth, GLint border, GLenum format, GLenum type,
                                        const void* pixels) = nullptr;
+    // OpenGL ES 3.0 and desktop 4.1: a linked program as the driver keeps
+    // it, to load again without compiling (deki-3d keeps them between
+    // runs). Optional.
+    void(DEKI_GL_APIENTRY* GetProgramBinary)(GLuint program, GLsizei room, GLsizei* length, GLenum* format,
+                                             void* binary) = nullptr;
+    void(DEKI_GL_APIENTRY* ProgramBinary)(GLuint program, GLenum format, const void* binary, GLsizei length) = nullptr;
 
     void SetClearDepth(float depth) const
     {
