@@ -106,6 +106,13 @@ public:
     /// caller's to clear.
     void BindFrame(int width, int height);
 
+    /// Copies the frame into `framebuffer`'s colour, `width` x `height`, when
+    /// it is next shown, once: for what reads the frame before (deki-3d's
+    /// uLastFrame). Then, not now: the frame is whole there and a GPU that
+    /// draws in tiles has it in memory already, where a copy in the middle of
+    /// the frame makes it write the frame out and read it back.
+    void KeepFrameWhenShown(unsigned int framebuffer, int width, int height);
+
     /// Composes `buffer` as the last layer, shows the frame (through the
     /// scene's ScreenEffect, if it has one) and swaps.
     void Present(const uint8_t* buffer, int width, int height, Deki::ColorFormat format);
@@ -192,6 +199,10 @@ private:
     int m_Width = 0;   // of the frame (and the layer texture)
     int m_Height = 0;
     bool m_InFrame = false;  // a frame is being built
+    // KeepFrameWhenShown's: 0 for none asked.
+    unsigned int m_KeepFramebuffer = 0;
+    int m_KeepWidth = 0;
+    int m_KeepHeight = 0;
     // The colour the frame was last cleared to, and whether it is set aside
     // for the 2D light (BeginLit2D).
     float m_ClearColor[3] = { 0.0f, 0.0f, 0.0f };

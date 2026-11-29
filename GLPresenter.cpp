@@ -335,6 +335,13 @@ void GLPresenter::BindFrame(int width, int height)
     m_FrameDrawn = true;  // whoever asked draws into it
 }
 
+void GLPresenter::KeepFrameWhenShown(unsigned int framebuffer, int width, int height)
+{
+    m_KeepFramebuffer = framebuffer;
+    m_KeepWidth = width;
+    m_KeepHeight = height;
+}
+
 void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::ColorFormat format)
 {
     if (!buffer || width <= 0 || height <= 0 || !m_Context->MakeCurrent())
@@ -461,6 +468,13 @@ void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::Co
     const int dstX = (windowW - dstW) / 2;
     const int dstY = (windowH - dstH) / 2;
 
+    if (m_KeepFramebuffer)
+    {
+        gl.BindFramebuffer(gl::READ_FRAMEBUFFER, m_Framebuffer);
+        gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_KeepFramebuffer);
+        gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, m_KeepWidth, m_KeepHeight, gl::COLOR_BUFFER_BIT, gl::LINEAR);
+        m_KeepFramebuffer = 0;
+    }
     gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_Window.target);
     gl.Viewport(0, 0, windowW, windowH);
     gl.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
