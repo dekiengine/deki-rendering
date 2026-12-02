@@ -9,6 +9,7 @@
 // (GLGpuTimer.h), where it draws any.
 
 #include <deki-editor/DeviceProfile.h>
+#include <deki-editor/EditorTheme.h>
 #include <deki-editor/EditorUI.h>
 #include <deki-editor/EditorWindow.h>
 #include <deki-editor/Localization.h>
@@ -18,8 +19,9 @@
 #include "imgui_internal.h"
 
 #include <algorithm>
-#include <cctype>
 #include <atomic>
+#include <cctype>
+#include <cfloat>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -50,7 +52,8 @@ bool ContainsNoCase(const std::string& text, const std::string& part)
     }
     auto lower = [](std::string s)
     {
-        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        std::transform(s.begin(), s.end(), s.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
         return s;
     };
     return lower(text).find(lower(part)) != std::string::npos;
@@ -146,23 +149,43 @@ public:
         TakeDeviceResult();
 
         // Where the numbers come from.
-        if (ImGui::RadioButton(Tr("Play view"), m_Source == Source::PlayView))
+        ui.BeginToolbar();
+        if (ui.ToolbarButton(Tr("Play view"), true, m_Source == Source::PlayView))
         {
             m_Source = Source::PlayView;
             m_Rows.clear();
             m_Since = 1.0f;
         }
-        ImGui::SameLine();
-        if (ImGui::RadioButton(Tr("Board"), m_Source == Source::Device))
+        if (ui.ToolbarButton(Tr("Board"), true, m_Source == Source::Device) && m_Source != Source::Device)
         {
             m_Source = Source::Device;
             m_Rows.clear();
         }
-        if (m_Source == Source::Device)
+        if (m_Source == Source::Device &&
+            ui.ToolbarButton(m_Measuring ? Tr("Measuring...") : Tr("Measure 3 s"), !m_Measuring && !m_Port.empty()))
         {
-            ImGui::SameLine();
-            ImGui::SetNextItemWidth(120.0f * dpi);
-            if (ImGui::BeginCombo("##port", m_Port.empty() ? Tr("No port") : m_Port.c_str()))
+            StartDeviceMeasure();
+        }
+        ui.EndToolbar();
+
+        // A thin accent bar while a board is measured.
+        if (m_Measuring)
+        {
+            ImGui::PushStyleColor(ImGuiCol_PlotHistogram, Palette::Accent);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, Palette::Line);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+            ImGui::ProgressBar(-static_cast<float>(ImGui::GetTime()), ImVec2(-FLT_MIN, 3.0f * dpi), "");
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(2);
+        }
+
+        if (m_Source == Source::Device && SchematicSectionBegin("Board"))
+        {
+            BeginPropertyContext();
+            ui.PropertyRow("Port");
+            ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
+            ImGui::BeginDisabled(m_Measuring);
+            if (SchematicBeginCombo("##port", m_Port.empty() ? Tr("No port") : m_Port.c_str()))
             {
                 m_Ports = EnumerateSerialPorts();
                 for (const std::string& p : m_Ports)
@@ -172,19 +195,19 @@ public:
                         m_Port = p;
                     }
                 }
-                ImGui::EndCombo();
-            }
-            ImGui::SameLine();
-            ImGui::BeginDisabled(m_Measuring || m_Port.empty());
-            if (ImGui::Button(m_Measuring ? Tr("Measuring...") : Tr("Measure 3 s")))
-            {
-                StartDeviceMeasure();
+                SchematicEndCombo();
             }
             ImGui::EndDisabled();
-        }
-        if (!m_Error.empty())
-        {
-            ImGui::TextWrapped("%s", m_Error.c_str());
+            if (!m_Error.empty())
+            {
+                ui.PropertyRow("Status");
+                ImGui::AlignTextToFramePadding();
+                ImGui::PushStyleColor(ImGuiCol_Text, Palette::Red);
+                ImGui::TextWrapped("%s", m_Error.c_str());
+                ImGui::PopStyleColor();
+            }
+            EndPropertyContext();
+            SchematicSectionEnd();
         }
 
         // Totals and the filter.
@@ -195,16 +218,17 @@ public:
             content += r.contentUs;
             blit += r.blitUs;
         }
-        ImGui::Text(Tr("%d objects over %.0f frames. Per frame: finding changes %.2f ms, making pixels %.2f ms, "
-                       "drawing %.2f ms."),
-                    m_Total, m_Frames, measure / 1000.0, content / 1000.0, blit / 1000.0);
-        ImGui::SetNextItemWidth(-1.0f);
+        char summary[256];
+        std::snprintf(summary, sizeof(summary),
+                      Tr("%d objects over %.0f frames. Per frame: finding changes %.2f ms, making pixels %.2f ms, "
+                         "drawing %.2f ms."),
+                      m_Total, m_Frames, measure / 1000.0, content / 1000.0, blit / 1000.0);
+        SummaryLine(summary);
         char filter[256] = {};
         std::snprintf(filter, sizeof(filter), "%s", m_Filter.c_str());
-        if (ImGui::InputTextWithHint("##filter", Tr("Filter by object or type"), filter, sizeof(filter)))
-        {
-            m_Filter = filter;
-        }
+        SearchField("##filter", filter, sizeof(filter), 0.0f, /*bottomBorder*/ true, nullptr, nullptr, nullptr, nullptr,
+                    TrMark("Filter by object or type"));
+        m_Filter = filter;
 
         if (m_Source == Source::PlayView)
         {
@@ -306,13 +330,56 @@ private:
         m_Job.reset();
     }
 
+    /// A dim line of numbers over a list, inset like the rows under it.
+    static void SummaryLine(const char* text)
+    {
+        const float dpi = ImGui::GetStyle().FontScaleDpi;
+        const float inset = 12.0f * dpi;
+        ImGui::Dummy(ImVec2(0.0f, 2.0f * dpi));
+        ImGui::Indent(inset);
+        ImGui::PushStyleColor(ImGuiCol_Text, Palette::Dim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - inset);
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Unindent(inset);
+        ImGui::Dummy(ImVec2(0.0f, 2.0f * dpi));
+    }
+
+    /// A table cell's number, right-aligned like a spreadsheet's.
+    static void NumberCell(const char* format, double value)
+    {
+        char text[32];
+        std::snprintf(text, sizeof(text), format, value);
+        const float w = ImGui::CalcTextSize(text).x;
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > w)
+        {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - w);
+        }
+        ImGui::TextUnformatted(text);
+    }
+
+    /// A share as a faint accent bar across the cell, its percent on it, as
+    /// the Profiler shows a share.
+    static void ShareCell(float share)
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x;
+        ImVec4 fill = Palette::Accent;
+        fill.w = 0.22f;
+        ImGui::GetWindowDrawList()->AddRectFilled(
+            p, ImVec2(p.x + w * std::clamp(share, 0.0f, 1.0f), p.y + ImGui::GetTextLineHeight()),
+            ImGui::ColorConvertFloat4ToU32(fill), 2.0f);
+        NumberCell("%.0f%%", share * 100.0);
+    }
+
     // What the GPU spent on each stage of a frame, most first.
     void DrawGpu(float dpi)
     {
         if (m_Gpu.empty())
         {
-            ImGui::TextDisabled("%s",
-                                Tr("No GPU times: nothing was drawn on the GPU, or this GPU cannot time its work."));
+            SummaryLine(Tr("No GPU times: nothing was drawn on the GPU, or this GPU cannot time its work."));
             return;
         }
         double total = 0;
@@ -320,10 +387,13 @@ private:
         {
             total += g.ms;
         }
-        ImGui::Text(Tr("GPU, per frame: %.2f ms, over %u frames."), total, m_GpuFrames);
+        char summary[128];
+        std::snprintf(summary, sizeof(summary), Tr("GPU, per frame: %.2f ms, over %u frames."), total, m_GpuFrames);
+        SummaryLine(summary);
         const float rowHeight = ImGui::GetTextLineHeightWithSpacing();
         const float height = rowHeight * (static_cast<float>(m_Gpu.size()) + 1.5f);
-        if (!ImGui::BeginTable("RenderProfilerGpu", 3, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg,
+        if (!ImGui::BeginTable("RenderProfilerGpu", 3,
+                               ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg | ImGuiTableFlags_PadOuterX,
                                ImVec2(0.0f, height)))
         {
             return;
@@ -338,14 +408,12 @@ private:
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(g.name.c_str());
             ImGui::TableNextColumn();
-            ImGui::Text("%.2f", g.ms);
+            NumberCell("%.2f", g.ms);
             ImGui::TableNextColumn();
-            const float share = total > 0 ? static_cast<float>(g.ms / total) : 0.0f;
-            char label[16];
-            std::snprintf(label, sizeof(label), "%.0f%%", share * 100.0f);
-            ImGui::ProgressBar(share, ImVec2(-1.0f, ImGui::GetTextLineHeight()), label);
+            ShareCell(total > 0 ? static_cast<float>(g.ms / total) : 0.0f);
         }
         ImGui::EndTable();
+        ImGui::Dummy(ImVec2(0.0f, 4.0f * dpi));
     }
 
     void DrawTable(float dpi)
@@ -369,7 +437,8 @@ private:
         };
         if (!ImGui::BeginTable("RenderProfilerRows", kColumns,
                                ImGuiTableFlags_Resizable | ImGuiTableFlags_Sortable | ImGuiTableFlags_BordersInnerV |
-                                   ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX))
+                                   ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
+                                   ImGuiTableFlags_PadOuterX))
         {
             return;
         }
@@ -444,22 +513,22 @@ private:
             ImGui::TableNextColumn();
             ImGui::TextUnformatted(r.path.c_str());
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(r.type.c_str());
+            ImGui::TextColored(Palette::Dim, "%s", r.type.c_str());
             ImGui::TableNextColumn();
-            ImGui::Text("%.0f", r.order);
+            NumberCell("%.0f", r.order);
             for (double v : { r.measureUs, r.contentUs, r.blitUs, r.Total() })
             {
                 ImGui::TableNextColumn();
-                ImGui::Text("%.1f", v);
+                NumberCell("%.1f", v);
             }
             ImGui::TableNextColumn();
-            ImGui::Text("%.0f", r.pixels);
+            NumberCell("%.0f", r.pixels);
             ImGui::TableNextColumn();
-            ImGui::Text("%.2f", r.draws);
+            NumberCell("%.2f", r.draws);
             for (double v : r.redraws)
             {
                 ImGui::TableNextColumn();
-                ImGui::Text("%.2f", v);
+                NumberCell("%.2f", v);
             }
         }
         ImGui::EndTable();

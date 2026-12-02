@@ -13,7 +13,9 @@
 #include <deki-editor/EditorTheme.h>
 #include <deki-editor/EditorUI.h>
 #include <deki-editor/EditorWindow.h>
+#include <deki-editor/IconsTabler.h>
 #include <deki-editor/Localization.h>
+#include <deki-editor/Motion.h>
 #include <deki-editor/ShellCommand.h>
 #include <deki/Engine.h>
 #include "../FrameDebug.h"
@@ -22,6 +24,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -129,6 +132,7 @@ public:
         ui.SetNextWindowSize(1100.0f * dpi, 640.0f * dpi, true);
         ui.Begin(TrLabel(GetTitle()), &m_IsOpen);
 
+        const Totals totals = SumTimes();
         ui.BeginToolbar();
         // Where frames come from.
         if (ui.ToolbarButton(Tr("Play view"), true, !m_Remote) && m_Remote)
@@ -171,19 +175,36 @@ public:
                 FrameDebug::Continue();
             }
         }
-        if (ui.ToolbarButton(Tr("Previous"), Has() && m_Selected > 0))
+        if (ui.ToolbarIconButton("##previous", ICON_TI_CHEVRON_UP, Tr("Previous step"), Has() && m_Selected > 0))
         {
             Select(m_Selected - 1);
         }
-        if (ui.ToolbarButton(Tr("Next"), Has() && m_Selected + 1 < m_Capture.steps.size()))
+        if (ui.ToolbarIconButton("##next", ICON_TI_CHEVRON_DOWN, Tr("Next step"),
+                                 Has() && m_Selected + 1 < m_Capture.steps.size()))
         {
             Select(m_Selected + 1);
         }
+        if (ui.ToolbarButton(Tr("Costliest first"), totals.gpu || totals.cpu, m_CostliestFirst))
+        {
+            m_CostliestFirst = !m_CostliestFirst;
+        }
         ui.EndToolbar();
 
-        if (m_Remote)
+        // A thin accent bar while a frame is on its way: how much of a
+        // device's frame has come, or a sweep while that is not known.
+        if (m_Waiting)
         {
-            DrawDevice(dpi);
+            size_t total = 0;
+            const size_t got = m_Remote ? m_Client.Receiving(total) : 0;
+            BusyBar(total > 0 ? static_cast<float>(static_cast<double>(got) / static_cast<double>(total)) : -1.0f);
+        }
+
+        if (m_Remote && SchematicSectionBegin("Device"))
+        {
+            BeginPropertyContext();
+            DrawDevice();
+            EndPropertyContext();
+            SchematicSectionEnd();
         }
 
         if (m_Waiting && m_Remote)
@@ -195,22 +216,21 @@ public:
                 char text[160];
                 std::snprintf(text, sizeof(text), Tr("Receiving the device's frame: %.1f of %.1f MB."),
                               static_cast<double>(got) / 1048576.0, static_cast<double>(total) / 1048576.0);
-                DekiEditor::EmptyStateText(text);
+                EmptyStateText(text);
             }
             else
             {
-                DekiEditor::EmptyStateText(Tr("Waiting for the device to draw the frame."));
+                EmptyStateText(Tr("Waiting for the device to draw the frame."));
             }
         }
         else if (m_Waiting)
         {
-            DekiEditor::EmptyStateText(
+            EmptyStateText(
                 Tr("Waiting for the next frame the Play view draws. Press Play if the game is not running."));
         }
         else if (!Has())
         {
-            DekiEditor::EmptyStateText(Tr("Take a frame while the game runs in the Play view to see it drawn step "
-                                          "by step."));
+            EmptyStateText(Tr("Take a frame while the game runs in the Play view to see it drawn step by step."));
         }
         else
         {
@@ -226,13 +246,17 @@ public:
                     Select(m_Selected + 1);
                 }
             }
+            // The step list and the picture, with a hairline between them.
             const float listW = std::max(260.0f * dpi, ImGui::GetContentRegionAvail().x * 0.34f);
-            if (ImGui::BeginChild("##steps", ImVec2(listW, 0.0f), ImGuiChildFlags_Borders))
+            if (ImGui::BeginChild("##steps", ImVec2(listW, 0.0f)))
             {
-                DrawSteps(dpi);
+                DrawSteps(dpi, totals);
             }
             ImGui::EndChild();
-            ImGui::SameLine();
+            const ImVec2 seamTop(ImGui::GetItemRectMax().x, ImGui::GetItemRectMin().y);
+            ImGui::GetWindowDrawList()->AddLine(seamTop, ImVec2(seamTop.x, ImGui::GetItemRectMax().y),
+                                                ImGui::ColorConvertFloat4ToU32(Palette::Line2), 1.0f);
+            ImGui::SameLine(0.0f, 1.0f);
             if (ImGui::BeginChild("##view", ImVec2(0.0f, 0.0f)))
             {
                 DrawView(dpi);
@@ -243,6 +267,35 @@ public:
     }
 
 private:
+    /// What the GPU took for the timed steps, each drawn alone, and the CPU
+    /// for the others (the 2D, drawn on the CPU in a frame taken).
+    struct Totals
+    {
+        float gpuMs = 0.0f;
+        float cpuMs = 0.0f;
+        bool gpu = false;
+        bool cpu = false;
+    };
+
+    Totals SumTimes() const
+    {
+        Totals t;
+        for (const FrameDebug::Step& s : m_Capture.steps)
+        {
+            if (s.gpuMs >= 0.0f)
+            {
+                t.gpuMs += s.gpuMs;
+                t.gpu = true;
+            }
+            if (s.cpuMs >= 0.0f)
+            {
+                t.cpuMs += s.cpuMs;
+                t.cpu = true;
+            }
+        }
+        return t;
+    }
+
     bool Has() const { return !m_Capture.steps.empty(); }
 
     void Select(size_t step)
@@ -251,50 +304,47 @@ private:
         m_ScrollToSelected = true;
     }
 
-    void DrawSteps(float dpi)
+    /// The 3px accent bar under the toolbar: `fraction` filled, or a sweep
+    /// when it is below 0.
+    static void BusyBar(float fraction)
     {
-        ImGui::SetNextItemWidth(-1.0f);
+        const float shown = fraction < 0.0f ? -static_cast<float>(ImGui::GetTime())
+                                            : Motion::Progress(ImGui::GetID("##frameprogress"), fraction);
+        ImGui::PushStyleColor(ImGuiCol_PlotHistogram, Palette::Accent);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, Palette::Line);
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+        ImGui::ProgressBar(shown, ImVec2(-FLT_MIN, 3.0f * ImGui::GetStyle().FontScaleDpi), "");
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+    }
+
+    void DrawSteps(float dpi, const Totals& totals)
+    {
         char filter[256] = {};
         std::snprintf(filter, sizeof(filter), "%s", m_Filter.c_str());
-        if (ImGui::InputTextWithHint("##filter", Tr("Filter by step or object"), filter, sizeof(filter)))
+        SearchField("##filter", filter, sizeof(filter), 0.0f, /*bottomBorder*/ true, nullptr, nullptr, nullptr, nullptr,
+                    TrMark("Filter by step or object"));
+        m_Filter = filter;
+
+        // How many steps, and what they took.
+        char summary[256];
+        int at = std::snprintf(summary, sizeof(summary), Tr("%d steps%s"), static_cast<int>(m_Capture.steps.size()),
+                               m_Capture.full ? Tr(", then it stopped: the frame had too many") : "");
+        if (totals.gpu && at > 0 && at < static_cast<int>(sizeof(summary)))
         {
-            m_Filter = filter;
+            char gpu[64];
+            std::snprintf(gpu, sizeof(gpu), Tr("GPU, each draw alone: %.2f ms"), static_cast<double>(totals.gpuMs));
+            at += std::snprintf(summary + at, sizeof(summary) - at, "   %s", gpu);
         }
-        ImGui::TextColored(Palette::Dim, Tr("%d steps%s"), static_cast<int>(m_Capture.steps.size()),
-                           m_Capture.full ? Tr(", then it stopped: the frame had too many") : "");
-        // What the GPU took for the timed steps, each drawn alone, and the
-        // CPU for the others (the 2D, drawn on the CPU in a frame taken).
-        float gpuTotal = 0.0f;
-        float cpuTotal = 0.0f;
-        bool timed = false;
-        bool cpuTimed = false;
-        for (const FrameDebug::Step& s : m_Capture.steps)
+        if (totals.cpu && at > 0 && at < static_cast<int>(sizeof(summary)))
         {
-            if (s.gpuMs >= 0.0f)
-            {
-                gpuTotal += s.gpuMs;
-                timed = true;
-            }
-            if (s.cpuMs >= 0.0f)
-            {
-                cpuTotal += s.cpuMs;
-                cpuTimed = true;
-            }
+            char cpu[64];
+            std::snprintf(cpu, sizeof(cpu), Tr("CPU: %.2f ms"), static_cast<double>(totals.cpuMs));
+            std::snprintf(summary + at, sizeof(summary) - at, "   %s", cpu);
         }
-        if (timed || cpuTimed)
-        {
-            if (timed)
-            {
-                ImGui::TextColored(Palette::Dim, Tr("GPU, each draw alone: %.2f ms"), static_cast<double>(gpuTotal));
-                ImGui::SameLine();
-            }
-            if (cpuTimed)
-            {
-                ImGui::TextColored(Palette::Dim, Tr("CPU: %.2f ms"), static_cast<double>(cpuTotal));
-                ImGui::SameLine();
-            }
-            ImGui::Checkbox(Tr("Costliest first"), &m_CostliestFirst);
-        }
+        EmptyStateText(summary);
+        ImGui::Dummy(ImVec2(0.0f, 4.0f * dpi));
+
         // The steps in the frame's order, or the costliest first.
         std::vector<size_t> order(m_Capture.steps.size());
         for (size_t i = 0; i < order.size(); ++i)
@@ -302,26 +352,27 @@ private:
             order[i] = i;
         }
         const auto cost = [](const FrameDebug::Step& s) { return std::max(s.gpuMs, 0.0f) + std::max(s.cpuMs, 0.0f); };
-        if ((timed || cpuTimed) && m_CostliestFirst)
+        if ((totals.gpu || totals.cpu) && m_CostliestFirst)
         {
             std::stable_sort(order.begin(), order.end(),
                              [&](size_t a, size_t b) { return cost(m_Capture.steps[a]) > cost(m_Capture.steps[b]); });
         }
-        const int columns = 3 + (timed ? 1 : 0) + (cpuTimed ? 1 : 0);
+        const int columns = 3 + (totals.gpu ? 1 : 0) + (totals.cpu ? 1 : 0);
         if (!ImGui::BeginTable("##stepTable", columns,
-                               ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit))
+                               ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerV |
+                                   ImGuiTableFlags_PadOuterX | ImGuiTableFlags_SizingFixedFit))
         {
             return;
         }
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 34.0f * dpi);
-        ImGui::TableSetupColumn(Tr("Step"), ImGuiTableColumnFlags_WidthFixed, 120.0f * dpi);
+        ImGui::TableSetupColumn(Tr("Step"), ImGuiTableColumnFlags_WidthFixed, 130.0f * dpi);
         ImGui::TableSetupColumn(Tr("Object"), ImGuiTableColumnFlags_WidthStretch);
-        if (timed)
+        if (totals.gpu)
         {
             ImGui::TableSetupColumn(Tr("GPU ms"), ImGuiTableColumnFlags_WidthFixed, 64.0f * dpi);
         }
-        if (cpuTimed)
+        if (totals.cpu)
         {
             ImGui::TableSetupColumn(Tr("CPU ms"), ImGuiTableColumnFlags_WidthFixed, 64.0f * dpi);
         }
@@ -338,10 +389,12 @@ private:
             ImGui::PushID(static_cast<int>(i));
             char index[16];
             std::snprintf(index, sizeof(index), "%d", static_cast<int>(i + 1));
+            ImGui::PushStyleColor(ImGuiCol_Text, Palette::Dim);
             if (ImGui::Selectable(index, i == m_Selected, ImGuiSelectableFlags_SpanAllColumns))
             {
                 m_Selected = i;
             }
+            ImGui::PopStyleColor();
             if (i == m_Selected && m_ScrollToSelected)
             {
                 ImGui::SetScrollHereY(0.5f);
@@ -352,43 +405,57 @@ private:
             // A step into a picture of its own is told apart by colour; one
             // with draw calls shows them under it while chosen.
             const bool open = i == m_Selected && !s.draws.empty();
-            ImGui::TextColored(s.target == "Frame" ? Palette::Fg : Palette::Accent, "%s%s", s.name.c_str(),
-                               s.draws.empty() ? "" : (open ? "  v" : "  >"));
+            ImGui::TextColored(s.target == "Frame" ? Palette::Fg : Palette::Accent, "%s%s",
+                               s.draws.empty() ? "" : (open ? ICON_TI_CHEVRON_DOWN " " : ICON_TI_CHEVRON_RIGHT " "),
+                               s.name.c_str());
             ImGui::TableNextColumn();
             ImGui::TextColored(s.rgba.empty() ? Palette::Dim2 : Palette::Dim, "%s", s.object.c_str());
-            if (timed)
+            if (totals.gpu)
             {
                 ImGui::TableNextColumn();
-                TimeCell(s.gpuMs, gpuTotal);
+                TimeCell(s.gpuMs, totals.gpuMs);
             }
-            if (cpuTimed)
+            if (totals.cpu)
             {
                 ImGui::TableNextColumn();
-                TimeCell(s.cpuMs, cpuTotal);
+                TimeCell(s.cpuMs, totals.cpuMs);
             }
             if (open)
             {
-                DrawCalls(s, timed, cpuTimed, gpuTotal);
+                DrawCalls(s, totals);
             }
         }
         ImGui::EndTable();
     }
 
-    /// The chosen step's draw calls, as rows under it: in the order drawn,
-    /// or the costliest first.
-    /// A time, by how strong it shows its share of `total`.
+    /// A time with its share of `total` as a faint accent bar behind it, as
+    /// the Profiler's tables show a share. Right-aligned.
     static void TimeCell(float ms, float total)
     {
         if (ms < 0.0f)
         {
             return;
         }
-        const float share = total > 0.0f ? ms / total : 0.0f;
-        ImGui::TextColored(share >= 0.1f ? Palette::Accent : (share >= 0.02f ? Palette::Fg : Palette::Dim), "%.2f",
-                           static_cast<double>(ms));
+        const float share = total > 0.0f ? std::clamp(ms / total, 0.0f, 1.0f) : 0.0f;
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x;
+        ImVec4 fill = Palette::Accent;
+        fill.w = 0.22f;
+        ImGui::GetWindowDrawList()->AddRectFilled(p, ImVec2(p.x + w * share, p.y + ImGui::GetTextLineHeight()),
+                                                  ImGui::ColorConvertFloat4ToU32(fill), 2.0f);
+        char text[16];
+        std::snprintf(text, sizeof(text), "%.2f", static_cast<double>(ms));
+        const float textW = ImGui::CalcTextSize(text).x;
+        if (w > textW)
+        {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + w - textW);
+        }
+        ImGui::TextUnformatted(text);
     }
 
-    void DrawCalls(const FrameDebug::Step& s, bool timed, bool cpuTimed, float gpuTotal)
+    /// The chosen step's draw calls, as rows under it: in the order drawn,
+    /// or the costliest first.
+    void DrawCalls(const FrameDebug::Step& s, const Totals& totals)
     {
         std::vector<const FrameDebug::DrawCall*> calls;
         for (const FrameDebug::DrawCall& call : s.draws)
@@ -401,21 +468,23 @@ private:
                              [](const FrameDebug::DrawCall* a, const FrameDebug::DrawCall* b)
                              { return a->gpuMs > b->gpuMs; });
         }
+        const float indent = ImGui::GetFontSize();
         for (const FrameDebug::DrawCall* call : calls)
         {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
             ImGui::TableNextColumn();
-            ImGui::TextColored(Palette::Dim, "   %s", call->name.c_str());
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
+            ImGui::TextColored(Palette::Dim, "%s", call->name.c_str());
             ImGui::TableNextColumn();
             ImGui::TextColored(Palette::Dim2, Tr("%s%s%u triangles"), call->object.c_str(),
                                call->object.empty() ? "" : ", ", static_cast<unsigned>(call->triangles));
-            if (timed)
+            if (totals.gpu)
             {
                 ImGui::TableNextColumn();
-                TimeCell(call->gpuMs, gpuTotal);
+                TimeCell(call->gpuMs, totals.gpuMs);
             }
-            if (cpuTimed)
+            if (totals.cpu)
             {
                 ImGui::TableNextColumn();
             }
@@ -451,23 +520,32 @@ private:
         }
         Refresh(*target);
 
-        // The picture, as large as fits, over a checkerboard where it is clear.
-        const float detailsH = 170.0f * dpi;
+        // The picture, as large as fits above the step's rows, over a
+        // checkerboard where it is clear.
+        const float rowH = ImGui::GetFrameHeight() + Metrics::kRowSpacing * dpi;
+        // Step, Drew Into and Changed, the object's row and the details, under
+        // the section's band.
+        const int rows = 3 + static_cast<int>(step.details.size()) + (step.object.empty() ? 0 : 1);
+        const float detailsH = rows * rowH + ImGui::GetFrameHeight() + Metrics::kRowSpacing * dpi;
+        const float pad = 8.0f * dpi;
+        ImGui::Dummy(ImVec2(0.0f, pad));
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        const ImVec2 room(avail.x, std::max(80.0f * dpi, avail.y - detailsH));
+        const ImVec2 room(avail.x - 2.0f * pad, std::max(80.0f * dpi, avail.y - detailsH - pad));
         const float scale = std::min(room.x / target->width, room.y / target->height);
         const ImVec2 size(target->width * scale, target->height * scale);
-        const ImVec2 at(ImGui::GetCursorScreenPos().x + (room.x - size.x) * 0.5f, ImGui::GetCursorScreenPos().y);
+        const ImVec2 at(ImGui::GetCursorScreenPos().x + pad + (room.x - size.x) * 0.5f, ImGui::GetCursorScreenPos().y);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float cell = 8.0f * dpi;
+        const ImU32 dark = ImGui::ColorConvertFloat4ToU32(Palette::Line);
+        const ImU32 light = ImGui::ColorConvertFloat4ToU32(Palette::Line2);
         dl->PushClipRect(at, ImVec2(at.x + size.x, at.y + size.y), true);
         for (float y = 0.0f; y < size.y; y += cell)
         {
             for (float x = 0.0f; x < size.x; x += cell)
             {
-                const bool dark = (static_cast<int>(x / cell) + static_cast<int>(y / cell)) % 2 == 0;
+                const bool even = (static_cast<int>(x / cell) + static_cast<int>(y / cell)) % 2 == 0;
                 dl->AddRectFilled(ImVec2(at.x + x, at.y + y), ImVec2(at.x + x + cell, at.y + y + cell),
-                                  dark ? IM_COL32(40, 40, 44, 255) : IM_COL32(56, 56, 60, 255));
+                                  even ? dark : light);
             }
         }
         dl->PopClipRect();
@@ -482,52 +560,52 @@ private:
             const ImVec2 b(at.x + (step.x + step.width) * scale, at.y + (step.y + step.height) * scale);
             dl->AddRect(a, b, ImGui::ColorConvertFloat4ToU32(Palette::Accent), 0.0f, 0, 2.0f * dpi);
         }
-        ImGui::Dummy(room);
+        ImGui::Dummy(ImVec2(avail.x, room.y));
 
-        // Scrub through the steps.
-        ImGui::SetNextItemWidth(-1.0f);
+        // What drew it, and a slider through the steps.
+        if (!SchematicSectionBegin("Step"))
+        {
+            return;
+        }
+        BeginPropertyContext();
+        ui.PropertyRow("Step");
+        ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
         int chosen = static_cast<int>(m_Selected) + 1;
-        if (ImGui::SliderInt("##step", &chosen, 1, static_cast<int>(m_Capture.steps.size()), Tr("Step %d")))
+        // The slider's text is a format: a % in the step's name is doubled.
+        std::string shown = "%d / " + std::to_string(m_Capture.steps.size()) + "   ";
+        for (const char c : step.name)
+        {
+            shown += c == '%' ? "%%" : std::string(1, c);
+        }
+        if (ImGui::SliderInt("##step", &chosen, 1, static_cast<int>(m_Capture.steps.size()), shown.c_str()))
         {
             Select(static_cast<size_t>(chosen - 1));
         }
-
-        // What drew it.
-        if (ImGui::BeginTable("##details", 2, ImGuiTableFlags_SizingFixedFit))
+        if (!step.object.empty())
         {
-            ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed, 120.0f * dpi);
-            ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
-            const auto row = [](const char* name, const std::string& value)
-            {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextColored(Palette::Dim, "%s", name);
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(value.c_str());
-            };
-            row(Tr("Step"), step.name);
-            if (!step.object.empty())
-            {
-                row(Tr("Object"), step.object);
-            }
-            row(Tr("Drew into"), step.target);
-            char changed[96];
-            if (step.rgba.empty())
-            {
-                std::snprintf(changed, sizeof(changed), "%s", Tr("nothing"));
-            }
-            else
-            {
-                std::snprintf(changed, sizeof(changed), Tr("%d x %d at (%d, %d)"), step.width, step.height, step.x,
-                              step.y);
-            }
-            row(Tr("Changed"), changed);
-            for (const FrameDebug::Detail& d : step.details)
-            {
-                row(d.first.c_str(), d.second);
-            }
-            ImGui::EndTable();
+            ui.PropertyRow("Object");
+            ui.ValueText(step.object.c_str());
         }
+        ui.PropertyRow("Drew Into");
+        ui.ValueText(step.target.c_str());
+        char changed[96];
+        if (step.rgba.empty())
+        {
+            std::snprintf(changed, sizeof(changed), "%s", Tr("nothing"));
+        }
+        else
+        {
+            std::snprintf(changed, sizeof(changed), Tr("%d x %d at (%d, %d)"), step.width, step.height, step.x, step.y);
+        }
+        ui.PropertyRow("Changed");
+        ui.ValueText(changed);
+        for (const FrameDebug::Detail& d : step.details)
+        {
+            ui.PropertyRow(d.first.c_str());
+            ui.ValueText(d.second.c_str());
+        }
+        EndPropertyContext();
+        SchematicSectionEnd();
     }
 
     // The texture shows `target` after the chosen step.
@@ -560,62 +638,64 @@ private:
         m_ShownTarget = target.name;
     }
 
-    /// The device row: which device, connecting to it, and how it stands.
-    void DrawDevice(float dpi)
+    /// The device rows: which device, connecting to it, and how it stands.
+    void DrawDevice()
     {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(Palette::Dim, "%s", Tr("Device"));
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(220.0f * dpi);
+        auto& ui = EditorUI::Get();
+        const bool tunnelUp = m_Tunnel.joinable() && !m_TunnelEnded;
+        ui.PropertyRow("Address");
+        ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * ui.GetDpiScale());
         char device[128] = {};
         std::snprintf(device, sizeof(device), "%s", m_Device.c_str());
-        const bool tunnelUp = m_Tunnel.joinable() && !m_TunnelEnded;
         ImGui::BeginDisabled(tunnelUp);
         if (ImGui::InputTextWithHint("##device", "root@192.168.0.10", device, sizeof(device)))
         {
             m_Device = device;
         }
         ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (!tunnelUp)
-        {
-            ImGui::BeginDisabled(!DeviceLooksRight(m_Device));
-            if (ImGui::Button(Tr("Connect")))
-            {
-                Connect();
-            }
-            ImGui::EndDisabled();
-        }
-        else if (ImGui::Button(Tr("Disconnect")))
-        {
-            Disconnect();
-        }
-        ImGui::SameLine();
+
         std::string says;
         {
             std::lock_guard<std::mutex> lock(m_TunnelLock);
             says = m_TunnelSays;
         }
+        ui.PropertyRow("Status");
+        ImGui::AlignTextToFramePadding();
         if (m_Client.Connected())
         {
-            ImGui::TextColored(Palette::Accent, "%s",
+            ImGui::TextColored(Palette::Green, "%s",
                                m_Client.Paused() ? Tr("Connected: the game is paused on a frame")
                                                  : Tr("Connected: the game is running"));
         }
         else if (tunnelUp)
         {
-            ImGui::TextColored(Palette::Dim, "%s",
+            ImGui::TextColored(Palette::Amber, "%s",
                                Tr("Connecting. The game must be a development build, and running."));
         }
         else if (!says.empty())
         {
-            ImGui::TextColored(Palette::Dim, "%s", says.c_str());
+            ImGui::TextColored(Palette::Red, "%s", says.c_str());
         }
         else
         {
-            ImGui::TextColored(Palette::Dim, "%s",
-                               Tr("A development build on the device, reached over SSH like an install."));
+            ImGui::TextColored(Palette::Dim, "%s", Tr("Not connected"));
         }
+
+        ui.PropertyRow("");
+        if (!tunnelUp)
+        {
+            ui.BeginDisabled(!DeviceLooksRight(m_Device));
+            if (ui.ActionButton(TrLabel("Connect")))
+            {
+                Connect();
+            }
+            ui.EndDisabled();
+        }
+        else if (ui.ActionButton(TrLabel("Disconnect")))
+        {
+            Disconnect();
+        }
+        ui.Hint(Tr("A development build on the device, reached over SSH like an install."));
     }
 
     /// Opens the SSH tunnel to the device's link; OnUpdate connects through it.
