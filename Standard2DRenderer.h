@@ -299,7 +299,7 @@ private:
     // that coverage. Lit, it is laid over the frame by that coverage, and
     // the clear colour shows where and as much as nothing covers it.
     Deki::Buffer<uint8_t> m_Layer;
-    RenderContext m_LayerCtx = {};  // the frame's, into the layer
+    RenderContext m_LayerCtx = {};   // the frame's, into the layer
     uint8_t* m_LayerOver = nullptr;  // the frame's buffer
     Deki::ColorFormat m_FrameFormat = Deki::ColorFormat::RGB565;
     bool m_LayerWritten = false;  // something was drawn into it (QuadBlit::WatchWrites)

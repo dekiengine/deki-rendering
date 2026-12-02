@@ -3,6 +3,7 @@
 #include "DekiRendererRegistry.h"
 #include "DekiRenderPassRegistry.h"
 #include "DekiSortingCallbackRegistry.h"
+#include "FrameDebugLink.h"
 #include "ShaderAsset.h"
 #include "Splash.h"
 #include "Standard2DRenderer.h"
@@ -108,6 +109,9 @@ void DekiRenderingInitSystem()
 
     // Shaders load wherever the scene names one, GPU or not (ShaderAsset.h).
     DekiRenderingRegisterShaderLoader();
+
+    // A development build: the editor's Frame Debugger can take its frames.
+    DekiRendering::FrameDebugLink::StartServer();
 
     // 1. The render system: framebuffer and camera lookup.
     s_RenderSystem = new DekiRenderSystem();

@@ -7,3 +7,9 @@ set(PACKAGE_FILE_PREFIX "Rendering")
 set(PACKAGE_HAS_SYSTEM_INIT ON)
 set(PACKAGE_LINK_DEPS deki-editor)
 set(PACKAGE_ENTRY DekiRenderingPackage.cpp)
+
+# Winsock, for the Frame Debugger's link to a game (FrameDebugLink.cpp):
+# Windows-only, linked verbatim by DekiPackage.cmake.
+if(WIN32)
+    set(PACKAGE_SYSTEM_LIBS ws2_32)
+endif()

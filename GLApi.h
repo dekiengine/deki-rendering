@@ -141,7 +141,8 @@ constexpr GLbitfield COLOR_BUFFER_BIT = 0x4000;
 /// glDrawElements. Every one is set once the context is up, except ClearDepthf
 /// (OpenGL ES and desktop 4.1) and ClearDepth (desktop), of which one is,
 /// InvalidateFramebuffer (OpenGL ES 3.0, desktop 4.3), which may be null, and
-/// the queries and Flush, which GpuTimer uses where they are there.
+/// the queries and Flush, which GpuTimer uses where they are there, and
+/// Finish, which a worker context (GLContext::StartWorker) uses.
 struct GL
 {
 #define DEKI_GL_FUNCTIONS(X)                                                                                           \
@@ -247,6 +248,7 @@ struct GL
     // glGetQueryObjectui64v, or glGetQueryObjectui64vEXT on OpenGL ES.
     void(DEKI_GL_APIENTRY* GetQueryObjectui64v)(GLuint id, GLenum name, uint64_t* value) = nullptr;
     void(DEKI_GL_APIENTRY* Flush)() = nullptr;
+    void(DEKI_GL_APIENTRY* Finish)() = nullptr;
     // Desktop OpenGL 3.3 (3.2 for GetInteger64v): when the GPU reached a
     // point, for a timeline of its work (GLGpuTimer). Optional.
     void(DEKI_GL_APIENTRY* QueryCounter)(GLuint id, GLenum target) = nullptr;
@@ -262,6 +264,14 @@ struct GL
     void(DEKI_GL_APIENTRY* GetProgramBinary)(GLuint program, GLsizei room, GLsizei* length, GLenum* format,
                                              void* binary) = nullptr;
     void(DEKI_GL_APIENTRY* ProgramBinary)(GLuint program, GLenum format, const void* binary, GLsizei length) = nullptr;
+    // OpenGL ES with GL_EXT_multisampled_render_to_texture (Mali, Adreno,
+    // PowerVR): a texture drawn into with several samples a pixel, which the
+    // GPU resolves as it writes each tile out, so anti-aliasing costs little
+    // memory traffic. Null without the extension.
+    void(DEKI_GL_APIENTRY* RenderbufferStorageMultisampleEXT)(GLenum target, GLsizei samples, GLenum format,
+                                                              GLsizei width, GLsizei height) = nullptr;
+    void(DEKI_GL_APIENTRY* FramebufferTexture2DMultisampleEXT)(GLenum target, GLenum attachment, GLenum texTarget,
+                                                               GLuint texture, GLint level, GLsizei samples) = nullptr;
 
     void SetClearDepth(float depth) const
     {
@@ -293,6 +303,12 @@ public:
         bool (*makeCurrent)(void* user);  // binds it to the calling thread
         void* user;
         bool isES;  // OpenGL ES rather than desktop OpenGL
+        // Optional: makes a context sharing this one's objects and binds it
+        // to the calling thread, another thread than the one that draws,
+        // with no surface: one to compile programs in away from the frame.
+        // Null when it cannot. Ended on the same thread with endWorker.
+        void* (*startWorker)(void* user) = nullptr;
+        void (*endWorker)(void* user, void* worker) = nullptr;
     };
     /// Loads the functions of the context `host` reaches, which must be
     /// current. Null, with the reason logged, when the driver lacks any.
@@ -306,6 +322,18 @@ public:
     /// Binds the context to the calling thread. Cheap when it already is.
     /// False once the context is lost.
     bool MakeCurrent();
+
+    /// On a thread of its own: makes a context sharing this one's objects
+    /// (programs, buffers, textures) and binds it to the calling thread, to
+    /// compile programs in while the frame goes on. Null where the platform
+    /// gives none (then compile on the drawing thread). What it makes is
+    /// seen here once it is finished there (glFinish) and bound here.
+    void* StartWorker();
+    /// Whether the platform gives worker contexts at all: no thread need be
+    /// started for one where it does not.
+    bool OffersWorkers() const { return !m_Lost && m_Host.startWorker; }
+    /// Unbinds and destroys what StartWorker made, on the same thread.
+    void EndWorker(void* worker);
 
     /// The context's owner destroyed it (a window closing). Everything made
     /// in it went with it; holders stop calling GL and just let go.

@@ -189,13 +189,8 @@ bool Open(GLContext::Native* n)
     }
     const auto createAttribs =
         reinterpret_cast<CreateContextAttribsFn>(n->getProcAddress("wglCreateContextAttribsARB"));
-    const int attribs[] = { kWglContextMajorVersion,
-                            3,
-                            kWglContextMinorVersion,
-                            3,
-                            kWglContextProfileMask,
-                            kWglContextCoreProfileBit,
-                            0 };
+    const int attribs[] = { kWglContextMajorVersion,   3, kWglContextMinorVersion, 3, kWglContextProfileMask,
+                            kWglContextCoreProfileBit, 0 };
     n->context = createAttribs ? createAttribs(n->dc, nullptr, attribs) : nullptr;
     n->makeCurrent(nullptr, nullptr);
     n->deleteContext(legacy);
@@ -413,12 +408,30 @@ bool Open(GLContext::Native* n)
         return Fail(n, "EGL has no OpenGL ES");
     }
 
-    const EGLint withPbuffer[] = { kEglSurfaceType, kEglPbufferBit, kEglRenderableType, kEglOpenGLES3Bit,
-                                   kEglRedSize,     8,              kEglGreenSize,      8,
-                                   kEglBlueSize,    8,              kEglAlphaSize,      8,
+    const EGLint withPbuffer[] = { kEglSurfaceType,
+                                   kEglPbufferBit,
+                                   kEglRenderableType,
+                                   kEglOpenGLES3Bit,
+                                   kEglRedSize,
+                                   8,
+                                   kEglGreenSize,
+                                   8,
+                                   kEglBlueSize,
+                                   8,
+                                   kEglAlphaSize,
+                                   8,
                                    kEglNone };
-    const EGLint anySurface[] = { kEglRenderableType, kEglOpenGLES3Bit, kEglRedSize,   8, kEglGreenSize, 8,
-                                  kEglBlueSize,       8,                kEglAlphaSize, 8, kEglNone };
+    const EGLint anySurface[] = { kEglRenderableType,
+                                  kEglOpenGLES3Bit,
+                                  kEglRedSize,
+                                  8,
+                                  kEglGreenSize,
+                                  8,
+                                  kEglBlueSize,
+                                  8,
+                                  kEglAlphaSize,
+                                  8,
+                                  kEglNone };
     EGLConfig config = nullptr;
     EGLint count = 0;
     bool pbuffer = chooseConfig(n->display, withPbuffer, &config, 1, &count) && count > 0;
@@ -515,8 +528,8 @@ bool MakeNativeCurrent(GLContext::Native*)
 bool GLContext::LoadFunctions(void* (*load)(const char* name, void* user), void* user)
 {
     bool complete = true;
-#define DEKI_GL_LOAD(ret, name, args)                                              \
-    m_GL.name = reinterpret_cast<decltype(m_GL.name)>(load("gl" #name, user)); \
+#define DEKI_GL_LOAD(ret, name, args)                                                                                  \
+    m_GL.name = reinterpret_cast<decltype(m_GL.name)>(load("gl" #name, user));                                         \
     complete = complete && m_GL.name != nullptr;
     DEKI_GL_FUNCTIONS(DEKI_GL_LOAD)
 #undef DEKI_GL_LOAD
@@ -532,6 +545,7 @@ bool GLContext::LoadFunctions(void* (*load)(const char* name, void* user), void*
     m_GL.GetQueryObjectui64v = reinterpret_cast<decltype(m_GL.GetQueryObjectui64v)>(
         load(m_IsES ? "glGetQueryObjectui64vEXT" : "glGetQueryObjectui64v", user));
     m_GL.Flush = reinterpret_cast<decltype(m_GL.Flush)>(load("glFlush", user));
+    m_GL.Finish = reinterpret_cast<decltype(m_GL.Finish)>(load("glFinish", user));
     if (!m_IsES)
     {
         m_GL.QueryCounter = reinterpret_cast<decltype(m_GL.QueryCounter)>(load("glQueryCounter", user));
@@ -540,6 +554,23 @@ bool GLContext::LoadFunctions(void* (*load)(const char* name, void* user), void*
     m_GL.TexImage3D = reinterpret_cast<decltype(m_GL.TexImage3D)>(load("glTexImage3D", user));
     m_GL.GetProgramBinary = reinterpret_cast<decltype(m_GL.GetProgramBinary)>(load("glGetProgramBinary", user));
     m_GL.ProgramBinary = reinterpret_cast<decltype(m_GL.ProgramBinary)>(load("glProgramBinary", user));
+    if (m_IsES && m_GL.GetString)
+    {
+        const char* extensions = reinterpret_cast<const char*>(m_GL.GetString(gl::EXTENSIONS));
+        if (extensions && std::strstr(extensions, "GL_EXT_multisampled_render_to_texture"))
+        {
+            m_GL.RenderbufferStorageMultisampleEXT = reinterpret_cast<decltype(m_GL.RenderbufferStorageMultisampleEXT)>(
+                load("glRenderbufferStorageMultisampleEXT", user));
+            m_GL.FramebufferTexture2DMultisampleEXT =
+                reinterpret_cast<decltype(m_GL.FramebufferTexture2DMultisampleEXT)>(
+                    load("glFramebufferTexture2DMultisampleEXT", user));
+            if (!m_GL.RenderbufferStorageMultisampleEXT || !m_GL.FramebufferTexture2DMultisampleEXT)
+            {
+                m_GL.RenderbufferStorageMultisampleEXT = nullptr;
+                m_GL.FramebufferTexture2DMultisampleEXT = nullptr;
+            }
+        }
+    }
     m_Timer = std::make_unique<GpuTimer>(*this);
     if (!complete || (!m_GL.ClearDepthf && !m_GL.ClearDepth))
     {
@@ -568,6 +599,19 @@ GLContext::~GLContext()
     {
         m_Native->Release();
         delete m_Native;
+    }
+}
+
+void* GLContext::StartWorker()
+{
+    return !m_Lost && m_Host.startWorker ? m_Host.startWorker(m_Host.user) : nullptr;
+}
+
+void GLContext::EndWorker(void* worker)
+{
+    if (worker && m_Host.endWorker)
+    {
+        m_Host.endWorker(m_Host.user, worker);
     }
 }
 

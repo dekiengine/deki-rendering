@@ -17,6 +17,14 @@ extern void DekiRenderingRegisterComponents();
 extern int DekiRenderingGetAutoComponentCount();
 extern const Deki::ComponentMeta* DekiRenderingGetAutoComponentMeta(int index);
 
+#if defined(DEKI_EDITOR) && !defined(DEKI_PLUGIN_EXPORTS)
+namespace DekiEditor
+{
+// editor/DeviceTools.cpp: ends the device tools' tunnels.
+void FinishDeviceTools();
+}
+#endif
+
 namespace DekiRendering
 {
 
@@ -82,6 +90,9 @@ extern "C"
 
     DEKI_PLUGIN_API void DekiPluginShutdown(void)
     {
+        // The device tools' tunnels run this DLL's code on threads of their
+        // own: ended here, while the DLL can still wait for them.
+        DekiEditor::FinishDeviceTools();
         DekiRenderingShutdownSystem();
         s_Registered = false;
     }

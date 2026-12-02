@@ -81,7 +81,8 @@ GLPresenter* GLPresenter::Active()
 }
 
 GLPresenter::GLPresenter(std::shared_ptr<GLContext> context, const Window& window)
-    : m_Context(std::move(context)), m_Window(window)
+    : m_Context(std::move(context)),
+      m_Window(window)
 {
 }
 
@@ -211,11 +212,32 @@ void GLPresenter::ReleaseFrame()
 
 bool GLPresenter::EnsureFrame(int width, int height)
 {
-    if (m_Framebuffer && width == m_Width && height == m_Height)
+    const GL& gl = m_Context->Functions();
+    // Samples a pixel: where the GPU resolves them as it writes each tile
+    // out, so they cost little memory traffic; at most what it takes.
+    int samples = 1;
+    if (m_WantSamples > 1 && gl.FramebufferTexture2DMultisampleEXT)
+    {
+        constexpr GLenum kMaxSamples = 0x9135;  // GL_MAX_SAMPLES_EXT
+        GLint most = 1;
+        gl.GetIntegerv(kMaxSamples, &most);
+        samples = std::max(1, std::min(m_WantSamples, static_cast<int>(most)));
+    }
+    if (m_Framebuffer && width == m_Width && height == m_Height && samples == m_Samples)
     {
         return true;
     }
-    const GL& gl = m_Context->Functions();
+    if (samples != m_Samples || (m_WantSamples > 1 && samples == 1 && !m_Framebuffer))
+    {
+        if (m_WantSamples > 1 && samples == 1)
+        {
+            DEKI_LOG_WARNING("OpenGL: this GPU cannot draw the frame with several samples a pixel; no anti-aliasing");
+        }
+        else
+        {
+            DEKI_LOG_INFO("OpenGL: the frame is drawn with %d samples a pixel", samples);
+        }
+    }
     ReleaseFrame();
     gl.GenFramebuffers(1, &m_Framebuffer);
     gl.GenTextures(1, &m_ColorTexture);
@@ -229,9 +251,18 @@ bool GLPresenter::EnsureFrame(int width, int height)
     gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, static_cast<GLint>(gl::CLAMP_TO_EDGE));
     gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::CLAMP_TO_EDGE));
     gl.BindRenderbuffer(gl::RENDERBUFFER, m_DepthBuffer);
-    gl.RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, width, height);
     gl.BindFramebuffer(gl::FRAMEBUFFER, m_Framebuffer);
-    gl.FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, m_ColorTexture, 0);
+    if (samples > 1)
+    {
+        gl.RenderbufferStorageMultisampleEXT(gl::RENDERBUFFER, samples, gl::DEPTH_COMPONENT24, width, height);
+        gl.FramebufferTexture2DMultisampleEXT(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, m_ColorTexture,
+                                              0, samples);
+    }
+    else
+    {
+        gl.RenderbufferStorage(gl::RENDERBUFFER, gl::DEPTH_COMPONENT24, width, height);
+        gl.FramebufferTexture2D(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, m_ColorTexture, 0);
+    }
     gl.FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::RENDERBUFFER, m_DepthBuffer);
     if (gl.CheckFramebufferStatus(gl::FRAMEBUFFER) != gl::FRAMEBUFFER_COMPLETE)
     {
@@ -248,6 +279,7 @@ bool GLPresenter::EnsureFrame(int width, int height)
     gl.TexParameteri(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, static_cast<GLint>(gl::CLAMP_TO_EDGE));
     m_Width = width;
     m_Height = height;
+    m_Samples = samples;
     return true;
 }
 
@@ -335,11 +367,40 @@ void GLPresenter::BindFrame(int width, int height)
     m_FrameDrawn = true;  // whoever asked draws into it
 }
 
-void GLPresenter::KeepFrameWhenShown(unsigned int framebuffer, int width, int height)
+void GLPresenter::KeepFrameNow()
+{
+    if (!m_KeepFramebuffer)
+    {
+        return;
+    }
+    const GL& gl = m_Context->Functions();
+    gl.BindFramebuffer(gl::READ_FRAMEBUFFER, m_Framebuffer);
+    gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_KeepFramebuffer);
+    gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, m_KeepWidth, m_KeepHeight, gl::COLOR_BUFFER_BIT, gl::LINEAR);
+    m_KeepFramebuffer = 0;
+    // A frame of several samples a pixel keeps no depth once a tile is
+    // written out: there is none to copy.
+    if (m_KeepDepthFramebuffer && m_Samples > 1)
+    {
+        m_KeepDepthFramebuffer = 0;
+    }
+    if (m_KeepDepthFramebuffer)
+    {
+        // Depth copies only whole, at its own size.
+        gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_KeepDepthFramebuffer);
+        gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, m_Width, m_Height, gl::DEPTH_BUFFER_BIT, gl::NEAREST);
+        m_KeepDepthFramebuffer = 0;
+    }
+    gl.BindFramebuffer(gl::FRAMEBUFFER, m_Framebuffer);
+    gl.Viewport(0, 0, m_Width, m_Height);
+}
+
+void GLPresenter::KeepFrameWhenShown(unsigned int framebuffer, int width, int height, unsigned int depthFramebuffer)
 {
     m_KeepFramebuffer = framebuffer;
     m_KeepWidth = width;
     m_KeepHeight = height;
+    m_KeepDepthFramebuffer = depthFramebuffer;
 }
 
 void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::ColorFormat format)
@@ -356,6 +417,10 @@ void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::
     // The 2D queued so far is below this layer. If the layer is the 2D's own
     // buffer, what was written into it is in the frame after this.
     Flush2D();
+    // The frame kept for the next one's shaders is the meshes' and what is
+    // under them, without the 2D over them (a counter, a menu): water
+    // reflecting the screen showed them.
+    KeepFrameNow();
     if (m_Blits)
     {
         m_Blits->LayerPushed(buffer);
@@ -436,8 +501,7 @@ void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::Co
     Present(buffer, width, height, format, effect);
 }
 
-void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::ColorFormat format,
-                          const Effect& effect)
+void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::ColorFormat format, const Effect& effect)
 {
     if (!m_Context->MakeCurrent())
     {
@@ -468,13 +532,7 @@ void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::Co
     const int dstX = (windowW - dstW) / 2;
     const int dstY = (windowH - dstH) / 2;
 
-    if (m_KeepFramebuffer)
-    {
-        gl.BindFramebuffer(gl::READ_FRAMEBUFFER, m_Framebuffer);
-        gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_KeepFramebuffer);
-        gl.BlitFramebuffer(0, 0, m_Width, m_Height, 0, 0, m_KeepWidth, m_KeepHeight, gl::COLOR_BUFFER_BIT, gl::LINEAR);
-        m_KeepFramebuffer = 0;
-    }
+    KeepFrameNow();
     gl.BindFramebuffer(gl::DRAW_FRAMEBUFFER, m_Window.target);
     gl.Viewport(0, 0, windowW, windowH);
     gl.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -484,6 +542,10 @@ void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::Co
         gl.BindFramebuffer(gl::READ_FRAMEBUFFER, m_Framebuffer);
         gl.BlitFramebuffer(0, 0, m_Width, m_Height, dstX, dstY, dstX + dstW, dstY + dstH, gl::COLOR_BUFFER_BIT,
                            gl::NEAREST);
+    }
+    if (m_ShownWanted)
+    {
+        ReadShown(dstX, dstY, dstW, dstH);
     }
 
     // The frame's contents are spent. Saying so lets a tiled GPU (Mali)
@@ -798,6 +860,55 @@ bool GLPresenter::ReadFrame(std::vector<uint8_t>& rgba)
         std::copy_n(&bottomUp[(m_Height - 1 - y) * row], row, &rgba[y * row]);
     }
     return gl.GetError() == 0;
+}
+
+void GLPresenter::ReadShown(int x, int y, int width, int height)
+{
+    m_ShownWanted = false;
+    if (width <= 0 || height <= 0)
+    {
+        return;
+    }
+    const GL& gl = m_Context->Functions();
+    const size_t row = static_cast<size_t>(width) * 4;
+    std::vector<uint8_t> bottomUp(row * height);
+    gl.BindFramebuffer(gl::READ_FRAMEBUFFER, m_Window.target);
+    gl.PixelStorei(gl::PACK_ALIGNMENT, 4);
+    gl.ReadPixels(x, y, width, height, gl::RGBA, gl::UNSIGNED_BYTE, bottomUp.data());
+    if (gl.GetError() != 0)
+    {
+        DEKI_LOG_WARNING("OpenGL: the frame shown could not be read for a screenshot");
+        return;
+    }
+    m_Shown.resize(static_cast<size_t>(width) * height * 3);
+    for (int r = 0; r < height; ++r)
+    {
+        const uint8_t* from = &bottomUp[(height - 1 - r) * row];
+        uint8_t* to = &m_Shown[static_cast<size_t>(r) * width * 3];
+        for (int c = 0; c < width; ++c)
+        {
+            to[c * 3 + 0] = from[c * 4 + 0];
+            to[c * 3 + 1] = from[c * 4 + 1];
+            to[c * 3 + 2] = from[c * 4 + 2];
+        }
+    }
+    m_ShownWidth = width;
+    m_ShownHeight = height;
+    m_HasShown = true;
+}
+
+bool GLPresenter::TakeShown(std::vector<uint8_t>& rgb, int& width, int& height)
+{
+    if (!m_HasShown)
+    {
+        return false;
+    }
+    rgb = std::move(m_Shown);
+    m_Shown.clear();
+    width = m_ShownWidth;
+    height = m_ShownHeight;
+    m_HasShown = false;
+    return true;
 }
 
 }  // namespace DekiGL

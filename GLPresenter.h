@@ -48,7 +48,7 @@ namespace DekiRendering
 {
 class Lighting2D;
 class ShaderAsset;
-}
+}  // namespace DekiRendering
 
 namespace DekiGL
 {
@@ -61,7 +61,7 @@ public:
     /// What the presenter needs from the window it shows frames in.
     struct Window
     {
-        void (*swap)(void* user);                        // shows the back buffer
+        void (*swap)(void* user);                          // shows the back buffer
         void (*drawableSize)(void* user, int* w, int* h);  // in pixels, not points
         void* user;
         // The framebuffer the window is: 0, the default one, for a real
@@ -91,6 +91,13 @@ public:
     /// The presenter showing frames, if a display presents through one.
     static GLPresenter* Active();
 
+    /// Asks for the frame to be drawn with `samples` samples a pixel
+    /// (anti-aliasing), 1 for none, from the next frame on. Where the GPU
+    /// cannot (no GL_EXT_multisampled_render_to_texture), one.
+    void SetSamples(int samples) { m_WantSamples = samples < 1 ? 1 : samples; }
+    /// The samples a pixel the frame is drawn with.
+    int Samples() const { return m_Samples; }
+
     /// Whether 2D drawn into a buffer like this can be composed in layers:
     /// RGB565A8, which keeps coverage, at the frame's size. A presenter whose
     /// frame has not started yet takes any size.
@@ -111,7 +118,13 @@ public:
     /// uLastFrame). Then, not now: the frame is whole there and a GPU that
     /// draws in tiles has it in memory already, where a copy in the middle of
     /// the frame makes it write the frame out and read it back.
-    void KeepFrameWhenShown(unsigned int framebuffer, int width, int height);
+    /// With `depthFramebuffer`, its depth gets the frame's depth then too,
+    /// at the frame's own size: what the meshes drew how far off.
+    void KeepFrameWhenShown(unsigned int framebuffer, int width, int height, unsigned int depthFramebuffer = 0);
+    /// Makes the copy KeepFrameWhenShown asked for now, if one is waiting:
+    /// before 2D is drawn over the meshes, so what reads the frame before
+    /// sees the meshes without it.
+    void KeepFrameNow();
 
     /// Composes `buffer` as the last layer, shows the frame (through the
     /// scene's ScreenEffect, if it has one) and swaps.
@@ -123,6 +136,13 @@ public:
     /// The frame built so far, top row first, as RGBA8: what Present would
     /// show. For screenshots and tests; it waits for the GPU.
     bool ReadFrame(std::vector<uint8_t>& rgba);
+    /// Reads the next frame shown, as the window shows it (the ScreenEffect
+    /// and all, at the window's pixels), for a screenshot of a running game.
+    /// It waits for the GPU, that frame only.
+    void RequestShown() { m_ShownWanted = true; }
+    /// That frame, top row first, as RGB8; false until it has been shown.
+    /// Taking it clears it.
+    bool TakeShown(std::vector<uint8_t>& rgb, int& width, int& height);
     int FrameWidth() const { return m_Width; }
     int FrameHeight() const { return m_Height; }
 
@@ -196,13 +216,16 @@ private:
     GLuint m_Framebuffer = 0;
     GLuint m_ColorTexture = 0;  // a texture, so an effect can sample the frame
     GLuint m_DepthBuffer = 0;
-    int m_Width = 0;   // of the frame (and the layer texture)
+    int m_WantSamples = 1;  // SetSamples'
+    int m_Samples = 1;      // the frame's
+    int m_Width = 0;  // of the frame (and the layer texture)
     int m_Height = 0;
     bool m_InFrame = false;  // a frame is being built
     // KeepFrameWhenShown's: 0 for none asked.
     unsigned int m_KeepFramebuffer = 0;
     int m_KeepWidth = 0;
     int m_KeepHeight = 0;
+    unsigned int m_KeepDepthFramebuffer = 0;
     // The colour the frame was last cleared to, and whether it is set aside
     // for the 2D light (BeginLit2D).
     float m_ClearColor[3] = { 0.0f, 0.0f, 0.0f };
@@ -231,6 +254,14 @@ private:
     };
     Light2DProgram m_Light2D;
     bool m_TooManyLightsReported = false;
+
+    // A screenshot asked for (RequestShown), and the one read.
+    void ReadShown(int x, int y, int width, int height);
+    bool m_ShownWanted = false;
+    bool m_HasShown = false;
+    int m_ShownWidth = 0;
+    int m_ShownHeight = 0;
+    std::vector<uint8_t> m_Shown;
 };
 
 }  // namespace DekiGL

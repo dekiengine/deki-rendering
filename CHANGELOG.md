@@ -11,6 +11,14 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **`device_screen`**: an editor tool that saves what a development build's
+  screen shows on a device as a PNG, over the Frame Debugger's link (its
+  `screenshot` command): the frame as the window shows it, read before the
+  swap, or the engine's frame buffer without OpenGL.
+- **Worker contexts**: `GLContext::StartWorker` makes a context sharing the
+  display's on the calling thread, to compile in away from the frame, where
+  the display's host gives one (`Host::startWorker`, `endWorker`;
+  `OffersWorkers`); and `GL::Finish`.
 - **Ambient light by sky and ground**: an ambient Light's Sky And Ground
   lights what faces up in its colour and what faces down in its new Ground
   Color, blended by how far a surface faces up (`Light::FromBelow`). 2D is
@@ -20,7 +28,24 @@ alongside one that has them.
   the picture as it was after any of them with what it changed outlined,
   and what drew it. `FrameDebug.h` takes the frame; a package says what it
   drew with `FrameDebug::AddStep`, into the frame or a picture of its own.
-  Nothing of it is built into a game.
+  A step can carry its draw calls and what the GPU took for each
+  (`FrameDebug::TimeLastStep`): the list then has a GPU ms column, a chosen
+  step opens into its draw calls, and Costliest First puts the dearest at
+  the top. Each step has the CPU's time too, which is what the 2D takes in
+  a frame taken apart. Taking a frame pauses the game on it until Continue,
+  as in Unity; taking another while paused draws one more frame.
+- **The Frame Debugger on a device.** A development build (`DEKI_DEVELOPMENT`)
+  keeps the Frame Debugger and listens on the device's own loopback address
+  (`FrameDebugLink.h`, port 47821). The window's Device source reaches it
+  through an SSH tunnel, as installs do, so nothing is open on the network:
+  take a frame there and it pauses the game on the device, comes back with
+  its steps, pictures and the GPU time of each draw, and Continue lets the
+  game go on. `FrameDebug::Pack` and `Unpack` carry a frame as bytes.
+  Winsock is linked on Windows for it.
+- `GLPresenter::KeepFrameWhenShown` keeps the frame's depth too, when given
+  a framebuffer for it (deki-3d's `uLastFrameDepth`), and keeps the frame
+  before 2D is drawn over the meshes (`KeepFrameNow`): water reflecting the
+  screen showed an FPS counter and menus.
 - **Profiling scopes** on the render system's paths, the 2D renderer and each
   render pass on each object, by the pass's name: the editor Profiler's
   Timeline shows where the frame's render time goes.
@@ -121,6 +146,11 @@ alongside one that has them.
   2x, 3x and 4x, clipped).
 
 ### Changed
+- `DeferredClear::runLit` is gone: the clear is never lit, so it always
+  runs plain (`run`). A frame of only the clear is not lit, so nothing needs
+  the lit clear any more.
+- `QuadBlit::WatchWrites`: notes the next write into a buffer, by a blit or
+  a pass that says so (`BeforeWriting`, `NoteWritten`).
 - A strip drawn whole leaves its clear to the renderer, as a whole frame
   does: a pass that covers the strip takes it instead of drawing over it
   (a map's view copy then copies its rows as they are, not blended). The
@@ -134,6 +164,24 @@ alongside one that has them.
   takes partial frames.
 
 ### Fixed
+- **Lights changed the camera's clear colour.** The 2D light was laid over
+  the whole frame, so the clear colour was lit with what was drawn on it: a
+  sky of `#9CCBEA` under a sun and an ambient light adding up to 1.65 came
+  out white, and in a scene of lit meshes the clear colour was all the 2D
+  light fell on. `litUpToSortOrder` could not stop it. Now lights light what
+  is drawn and never the clear colour, as in Unity and Godot: it shows as
+  set wherever nothing covers it, and through what covers it in part (a soft
+  edge, a translucent sprite) by as much as shows. What is drawn under the
+  light goes into a layer of its own (the frame's size, 3 bytes a pixel, in
+  external memory where there is some, kept while the scene has lights),
+  which is lit and laid over the frame. A first draw that covers the whole
+  view opaquely needs no layer and is drawn and lit as before, and so is a
+  camera that does not clear. With no memory for the layer the log says so
+  once and the clear colour is lit as before. On the GPU the frame's alpha
+  keeps the two apart (`BlitSink::BeginLit`, `QuadBlit::BeginLitSinkFrame`).
+  With nothing drawn under the light, no 2D light is laid at all. Not yet
+  measured on a board: a lit 2D scene with no full-screen background pays a
+  pass over what it draws to lay the layer.
 - **The Render Profiler window opens.** It called ImGui without the
   context the editor hands a package, and faulted on its first frame.
 - **Drawing in strips while redrawing only what changed left old pieces

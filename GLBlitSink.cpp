@@ -803,6 +803,8 @@ void GLBlitSink::Flush()
         m_Runs.clear();
         return;
     }
+    // Drawn over the meshes: the frame kept for the next is without it.
+    m_Presenter.KeepFrameNow();
     GpuStage stage(*m_Presenter.m_Context, "2D");
     const GL& gl = m_Presenter.m_Context->Functions();
     const int width = m_Presenter.m_Width, height = m_Presenter.m_Height;

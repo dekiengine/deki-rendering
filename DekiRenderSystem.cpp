@@ -532,8 +532,8 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
     ClearChanged(*camera);
     m_ClearColor = camera->clearColor;
     m_ClearRects = nullptr;
-    const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this,
-                                  &DekiRenderSystem::ClearPixel, &DekiRenderSystem::ClearColour };
+    const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
+                                  &DekiRenderSystem::ClearColour };
     const bool lazily = camera->clearEveryFrame && m_Renderer->ClearsLazily() && !debugging;
     if (debugging)
     {
@@ -826,8 +826,8 @@ bool DekiRenderSystem::RenderChanges(Deki::Scene* scene, CameraComponent* camera
     }
     QuadBlit::NextFrame();
     m_ClearColor = camera->clearColor;
-    const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this,
-                                  &DekiRenderSystem::ClearPixel, &DekiRenderSystem::ClearColour };
+    const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
+                                  &DekiRenderSystem::ClearColour };
     const bool lazily = m_Renderer->ClearsLazily();
     RenderContext ctx{ camera, m_RenderBuffer, m_ScreenWidth, m_ScreenHeight, m_ColorFormat };
     ctx.contentFrame = m_ContentFrame;
@@ -980,8 +980,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     const int32_t across = m_BandColumns ? m_ScreenWidth : m_ScreenHeight;
     const int32_t strips = (across + m_BandRows - 1) / m_BandRows;
     bool firstSent = true;  // no strip of this frame sent yet
-    const DeferredClear stripClear{ &DekiRenderSystem::ClearFrame, this,
-                                    &DekiRenderSystem::ClearPixel, &DekiRenderSystem::ClearColour };
+    const DeferredClear stripClear{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
+                                    &DekiRenderSystem::ClearColour };
     for (int32_t s = 0; s < strips; ++s)
     {
         const int32_t start = (m_BandReverse ? strips - 1 - s : s) * m_BandRows;
@@ -1425,8 +1425,8 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
     }
     // One walk of the whole frame: none of the strips' per-frame plan.
     RenderContext ctx{ camera, m_RecordFrame, m_ScreenWidth, m_ScreenHeight, m_ColorFormat };
-    const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this,
-                                  &DekiRenderSystem::ClearPixel, &DekiRenderSystem::ClearColour };
+    const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
+                                  &DekiRenderSystem::ClearColour };
     m_ClearColor = clear;
     m_ClearRects = nullptr;
     m_ClearBuffer = m_RecordFrame;

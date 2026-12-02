@@ -1,23 +1,34 @@
 // Editor-only translation unit (a firmware build compiles nothing from it).
 #ifdef DEKI_EDITOR
 
-// Frame Debugger: one frame of the Play view taken apart (FrameDebug.h). The
+// Frame Debugger: one frame taken apart (FrameDebug.h), from the Play view
+// or from a development build running on a device (FrameDebugLink.h). The
 // steps in the order they drew, and the picture each drew into as it was
 // right after the one chosen, with what that step changed outlined; under it,
-// what drew it and what it was told.
+// what drew it and what it was told. Taking a frame pauses the game on it
+// until Continue.
 
+#include <deki-editor/EditorSettings.h>
 #include <deki-editor/EditorTexture.h>
 #include <deki-editor/EditorTheme.h>
 #include <deki-editor/EditorUI.h>
 #include <deki-editor/EditorWindow.h>
 #include <deki-editor/Localization.h>
+#include <deki-editor/ShellCommand.h>
+#include <deki/Engine.h>
 #include "../FrameDebug.h"
+#include "../FrameDebugLink.h"
 #include "imgui.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace DekiRendering;
@@ -41,6 +52,38 @@ bool StepMatches(const std::string& text, const std::string& part)
     };
     return lower(text).find(lower(part)) != std::string::npos;
 }
+
+// The near end of the SSH tunnel to a device's link.
+constexpr uint16_t kTunnelPort = FrameDebugLink::kPort + 1;
+constexpr const char* kDeviceSetting = "FrameDebugger.Device";
+
+/// Whether `device` is "user@host" made only of what a user and host name
+/// hold: it goes into a command line.
+bool DeviceLooksRight(const std::string& device)
+{
+    const size_t at = device.find('@');
+    if (at == std::string::npos || at == 0 || at + 1 >= device.size())
+    {
+        return false;
+    }
+    return std::all_of(device.begin(), device.end(),
+                       [](unsigned char c) { return std::isalnum(c) || c == '@' || c == '.' || c == '-' || c == '_'; });
+}
+
+/// The ssh program: Windows' own where it is there, as the device
+/// installs use.
+std::string SshProgram()
+{
+#ifdef _WIN32
+    const char* own = "C:/Windows/System32/OpenSSH/ssh.exe";
+    std::error_code ec;
+    if (std::filesystem::exists(own, ec))
+    {
+        return std::string("\"") + own + "\"";
+    }
+#endif
+    return "ssh";
+}
 }  // namespace
 
 class FrameDebuggerWindow : public EditorWindow
@@ -49,12 +92,28 @@ public:
     const char* GetTitle() override { return "Frame Debugger"; }
     const char* GetMenuPath() override { return "Rendering/Frame Debugger"; }
 
-    void OnClose() override { DropTexture(); }
+    ~FrameDebuggerWindow() override { Disconnect(); }
+
+    void OnClose() override
+    {
+        DropTexture();
+        Disconnect();
+    }
 
     void OnUpdate(float) override
     {
         FrameDebug::Capture capture;
-        if (FrameDebug::TakeCapture(capture))
+        bool taken = false;
+        if (m_Remote)
+        {
+            KeepConnected();
+            taken = m_Client.TakeCapture(capture);
+        }
+        else
+        {
+            taken = FrameDebug::TakeCapture(capture);
+        }
+        if (taken)
         {
             m_Capture = std::move(capture);
             m_Selected = m_Capture.steps.empty() ? 0 : m_Capture.steps.size() - 1;
@@ -71,10 +130,46 @@ public:
         ui.Begin(TrLabel(GetTitle()), &m_IsOpen);
 
         ui.BeginToolbar();
-        if (ui.ToolbarButton(Tr("Take a frame"), !m_Waiting))
+        // Where frames come from.
+        if (ui.ToolbarButton(Tr("Play view"), true, !m_Remote) && m_Remote)
         {
-            FrameDebug::Request();
+            Disconnect();
+            m_Remote = false;
+            m_Waiting = false;
+        }
+        if (ui.ToolbarButton(Tr("Device"), true, m_Remote) && !m_Remote)
+        {
+            m_Remote = true;
+            m_Waiting = false;
+            if (m_Device.empty())
+            {
+                m_Device = EditorSettings::GetString(kDeviceSetting, "");
+            }
+        }
+        const bool reachable = !m_Remote || m_Client.Connected();
+        const bool paused = m_Remote ? m_Client.Paused() : Deki::Engine::GetInstance().IsPaused();
+        if (ui.ToolbarButton(Tr("Take a frame"), reachable && !m_Waiting))
+        {
+            if (m_Remote)
+            {
+                m_Client.Send(FrameDebugLink::kTake);
+            }
+            else
+            {
+                FrameDebug::Request();
+            }
             m_Waiting = true;
+        }
+        if (ui.ToolbarButton(Tr("Continue"), reachable && paused && !m_Waiting))
+        {
+            if (m_Remote)
+            {
+                m_Client.Send(FrameDebugLink::kContinue);
+            }
+            else
+            {
+                FrameDebug::Continue();
+            }
         }
         if (ui.ToolbarButton(Tr("Previous"), Has() && m_Selected > 0))
         {
@@ -86,7 +181,28 @@ public:
         }
         ui.EndToolbar();
 
-        if (m_Waiting)
+        if (m_Remote)
+        {
+            DrawDevice(dpi);
+        }
+
+        if (m_Waiting && m_Remote)
+        {
+            size_t total = 0;
+            const size_t got = m_Client.Receiving(total);
+            if (total > 0)
+            {
+                char text[160];
+                std::snprintf(text, sizeof(text), Tr("Receiving the device's frame: %.1f of %.1f MB."),
+                              static_cast<double>(got) / 1048576.0, static_cast<double>(total) / 1048576.0);
+                DekiEditor::EmptyStateText(text);
+            }
+            else
+            {
+                DekiEditor::EmptyStateText(Tr("Waiting for the device to draw the frame."));
+            }
+        }
+        else if (m_Waiting)
         {
             DekiEditor::EmptyStateText(
                 Tr("Waiting for the next frame the Play view draws. Press Play if the game is not running."));
@@ -146,7 +262,53 @@ private:
         }
         ImGui::TextColored(Palette::Dim, Tr("%d steps%s"), static_cast<int>(m_Capture.steps.size()),
                            m_Capture.full ? Tr(", then it stopped: the frame had too many") : "");
-        if (!ImGui::BeginTable("##stepTable", 3,
+        // What the GPU took for the timed steps, each drawn alone, and the
+        // CPU for the others (the 2D, drawn on the CPU in a frame taken).
+        float gpuTotal = 0.0f;
+        float cpuTotal = 0.0f;
+        bool timed = false;
+        bool cpuTimed = false;
+        for (const FrameDebug::Step& s : m_Capture.steps)
+        {
+            if (s.gpuMs >= 0.0f)
+            {
+                gpuTotal += s.gpuMs;
+                timed = true;
+            }
+            if (s.cpuMs >= 0.0f)
+            {
+                cpuTotal += s.cpuMs;
+                cpuTimed = true;
+            }
+        }
+        if (timed || cpuTimed)
+        {
+            if (timed)
+            {
+                ImGui::TextColored(Palette::Dim, Tr("GPU, each draw alone: %.2f ms"), static_cast<double>(gpuTotal));
+                ImGui::SameLine();
+            }
+            if (cpuTimed)
+            {
+                ImGui::TextColored(Palette::Dim, Tr("CPU: %.2f ms"), static_cast<double>(cpuTotal));
+                ImGui::SameLine();
+            }
+            ImGui::Checkbox(Tr("Costliest first"), &m_CostliestFirst);
+        }
+        // The steps in the frame's order, or the costliest first.
+        std::vector<size_t> order(m_Capture.steps.size());
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            order[i] = i;
+        }
+        const auto cost = [](const FrameDebug::Step& s) { return std::max(s.gpuMs, 0.0f) + std::max(s.cpuMs, 0.0f); };
+        if ((timed || cpuTimed) && m_CostliestFirst)
+        {
+            std::stable_sort(order.begin(), order.end(),
+                             [&](size_t a, size_t b) { return cost(m_Capture.steps[a]) > cost(m_Capture.steps[b]); });
+        }
+        const int columns = 3 + (timed ? 1 : 0) + (cpuTimed ? 1 : 0);
+        if (!ImGui::BeginTable("##stepTable", columns,
                                ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit))
         {
             return;
@@ -155,8 +317,16 @@ private:
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 34.0f * dpi);
         ImGui::TableSetupColumn(Tr("Step"), ImGuiTableColumnFlags_WidthFixed, 120.0f * dpi);
         ImGui::TableSetupColumn(Tr("Object"), ImGuiTableColumnFlags_WidthStretch);
+        if (timed)
+        {
+            ImGui::TableSetupColumn(Tr("GPU ms"), ImGuiTableColumnFlags_WidthFixed, 64.0f * dpi);
+        }
+        if (cpuTimed)
+        {
+            ImGui::TableSetupColumn(Tr("CPU ms"), ImGuiTableColumnFlags_WidthFixed, 64.0f * dpi);
+        }
         ImGui::TableHeadersRow();
-        for (size_t i = 0; i < m_Capture.steps.size(); ++i)
+        for (const size_t i : order)
         {
             const FrameDebug::Step& s = m_Capture.steps[i];
             if (!StepMatches(s.name, m_Filter) && !StepMatches(s.object, m_Filter))
@@ -179,12 +349,77 @@ private:
             }
             ImGui::PopID();
             ImGui::TableNextColumn();
-            // A step into a picture of its own is told apart by colour.
-            ImGui::TextColored(s.target == "Frame" ? Palette::Fg : Palette::Accent, "%s", s.name.c_str());
+            // A step into a picture of its own is told apart by colour; one
+            // with draw calls shows them under it while chosen.
+            const bool open = i == m_Selected && !s.draws.empty();
+            ImGui::TextColored(s.target == "Frame" ? Palette::Fg : Palette::Accent, "%s%s", s.name.c_str(),
+                               s.draws.empty() ? "" : (open ? "  v" : "  >"));
             ImGui::TableNextColumn();
             ImGui::TextColored(s.rgba.empty() ? Palette::Dim2 : Palette::Dim, "%s", s.object.c_str());
+            if (timed)
+            {
+                ImGui::TableNextColumn();
+                TimeCell(s.gpuMs, gpuTotal);
+            }
+            if (cpuTimed)
+            {
+                ImGui::TableNextColumn();
+                TimeCell(s.cpuMs, cpuTotal);
+            }
+            if (open)
+            {
+                DrawCalls(s, timed, cpuTimed, gpuTotal);
+            }
         }
         ImGui::EndTable();
+    }
+
+    /// The chosen step's draw calls, as rows under it: in the order drawn,
+    /// or the costliest first.
+    /// A time, by how strong it shows its share of `total`.
+    static void TimeCell(float ms, float total)
+    {
+        if (ms < 0.0f)
+        {
+            return;
+        }
+        const float share = total > 0.0f ? ms / total : 0.0f;
+        ImGui::TextColored(share >= 0.1f ? Palette::Accent : (share >= 0.02f ? Palette::Fg : Palette::Dim), "%.2f",
+                           static_cast<double>(ms));
+    }
+
+    void DrawCalls(const FrameDebug::Step& s, bool timed, bool cpuTimed, float gpuTotal)
+    {
+        std::vector<const FrameDebug::DrawCall*> calls;
+        for (const FrameDebug::DrawCall& call : s.draws)
+        {
+            calls.push_back(&call);
+        }
+        if (m_CostliestFirst)
+        {
+            std::stable_sort(calls.begin(), calls.end(),
+                             [](const FrameDebug::DrawCall* a, const FrameDebug::DrawCall* b)
+                             { return a->gpuMs > b->gpuMs; });
+        }
+        for (const FrameDebug::DrawCall* call : calls)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(Palette::Dim, "   %s", call->name.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextColored(Palette::Dim2, Tr("%s%s%u triangles"), call->object.c_str(),
+                               call->object.empty() ? "" : ", ", static_cast<unsigned>(call->triangles));
+            if (timed)
+            {
+                ImGui::TableNextColumn();
+                TimeCell(call->gpuMs, gpuTotal);
+            }
+            if (cpuTimed)
+            {
+                ImGui::TableNextColumn();
+            }
+        }
     }
 
     void DrawView(float dpi)
@@ -325,6 +560,158 @@ private:
         m_ShownTarget = target.name;
     }
 
+    /// The device row: which device, connecting to it, and how it stands.
+    void DrawDevice(float dpi)
+    {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(Palette::Dim, "%s", Tr("Device"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(220.0f * dpi);
+        char device[128] = {};
+        std::snprintf(device, sizeof(device), "%s", m_Device.c_str());
+        const bool tunnelUp = m_Tunnel.joinable() && !m_TunnelEnded;
+        ImGui::BeginDisabled(tunnelUp);
+        if (ImGui::InputTextWithHint("##device", "root@192.168.0.10", device, sizeof(device)))
+        {
+            m_Device = device;
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (!tunnelUp)
+        {
+            ImGui::BeginDisabled(!DeviceLooksRight(m_Device));
+            if (ImGui::Button(Tr("Connect")))
+            {
+                Connect();
+            }
+            ImGui::EndDisabled();
+        }
+        else if (ImGui::Button(Tr("Disconnect")))
+        {
+            Disconnect();
+        }
+        ImGui::SameLine();
+        std::string says;
+        {
+            std::lock_guard<std::mutex> lock(m_TunnelLock);
+            says = m_TunnelSays;
+        }
+        if (m_Client.Connected())
+        {
+            ImGui::TextColored(Palette::Accent, "%s",
+                               m_Client.Paused() ? Tr("Connected: the game is paused on a frame")
+                                                 : Tr("Connected: the game is running"));
+        }
+        else if (tunnelUp)
+        {
+            ImGui::TextColored(Palette::Dim, "%s",
+                               Tr("Connecting. The game must be a development build, and running."));
+        }
+        else if (!says.empty())
+        {
+            ImGui::TextColored(Palette::Dim, "%s", says.c_str());
+        }
+        else
+        {
+            ImGui::TextColored(Palette::Dim, "%s",
+                               Tr("A development build on the device, reached over SSH like an install."));
+        }
+    }
+
+    /// Opens the SSH tunnel to the device's link; OnUpdate connects through it.
+    void Connect()
+    {
+        if (!DeviceLooksRight(m_Device))
+        {
+            return;
+        }
+        Disconnect();
+        EditorSettings::SetString(kDeviceSetting, m_Device);
+        char command[512];
+        std::snprintf(command, sizeof(command),
+                      "%s -N -C -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=8 "
+                      "-o ServerAliveInterval=5 -o StrictHostKeyChecking=accept-new -L %u:127.0.0.1:%u %s",
+                      SshProgram().c_str(), static_cast<unsigned>(kTunnelPort),
+                      static_cast<unsigned>(FrameDebugLink::kPort), m_Device.c_str());
+        m_StopTunnel = false;
+        m_TunnelEnded = false;
+        {
+            std::lock_guard<std::mutex> lock(m_TunnelLock);
+            m_TunnelSays.clear();
+        }
+        const std::string line = command;
+        m_Tunnel = std::thread(
+            [this, line]
+            {
+                const int code = RunShellCommand(
+                    line, std::string(),
+                    [this](const std::string& out)
+                    {
+                        std::lock_guard<std::mutex> lock(m_TunnelLock);
+                        m_TunnelSays = out;
+                    },
+                    &m_StopTunnel);
+                if (code != 0 && !m_StopTunnel)
+                {
+                    std::lock_guard<std::mutex> lock(m_TunnelLock);
+                    if (m_TunnelSays.empty())
+                    {
+                        m_TunnelSays = "The SSH connection to the device ended.";
+                    }
+                }
+                m_TunnelEnded = true;
+            });
+        m_NextTry = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
+    }
+
+    void Disconnect()
+    {
+        if (m_Client.Connected())
+        {
+            // A game left paused would wait for an editor that has gone.
+            m_Client.Send(FrameDebugLink::kContinue);
+        }
+        m_Client.Close();
+        if (m_Tunnel.joinable())
+        {
+            m_StopTunnel = true;
+            m_Tunnel.join();
+        }
+        m_Waiting = m_Waiting && !m_Remote;
+    }
+
+    /// Connects through the tunnel while it is up, and reads what came.
+    void KeepConnected()
+    {
+        if (m_TunnelEnded && m_Tunnel.joinable())
+        {
+            m_Tunnel.join();
+            m_Client.Close();
+            m_Waiting = false;
+        }
+        if (!m_Tunnel.joinable())
+        {
+            return;
+        }
+        if (!m_Client.Connected())
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now < m_NextTry)
+            {
+                return;
+            }
+            m_NextTry = now + std::chrono::milliseconds(800);
+            if (!m_Client.Connect(kTunnelPort))
+            {
+                return;
+            }
+        }
+        if (!m_Client.Poll())
+        {
+            m_Waiting = false;
+        }
+    }
+
     void DropTexture()
     {
         EditorTexture::Destroy(m_Texture);
@@ -336,7 +723,19 @@ private:
     size_t m_Selected = 0;
     size_t m_LastSelected = ~size_t(0);
     bool m_ScrollToSelected = false;
+    bool m_CostliestFirst = false;  // the steps listed by GPU time, the costliest first
     bool m_Waiting = false;
+    // Frames from a device (FrameDebugLink): through an SSH tunnel run on a
+    // thread of its own, and a connection through it.
+    bool m_Remote = false;
+    std::string m_Device;  // user@host
+    FrameDebugLink::Client m_Client;
+    std::thread m_Tunnel;
+    std::atomic<bool> m_StopTunnel{ false };
+    std::atomic<bool> m_TunnelEnded{ false };
+    std::mutex m_TunnelLock;
+    std::string m_TunnelSays;  // ssh's last line, to say why it ended
+    std::chrono::steady_clock::time_point m_NextTry;
     std::string m_Filter;
     std::string m_Target;
     std::vector<uint8_t> m_Pixels;

@@ -14,8 +14,16 @@
 // a package may draw into a picture of its own first (deki-3d's "3D") and lay
 // it over the frame later, as a step of its own.
 //
-// In a game none of this is built: Capturing() is false and the rest does
-// nothing.
+// Taking a frame pauses the game (Deki::Engine::SetPaused) until Continue,
+// so it stays on that frame; taking another while paused draws one more.
+//
+// A development build (DEKI_DEVELOPMENT) keeps it in the game too, and the
+// editor takes the device's frames over FrameDebugLink.h. In any other game
+// none of this is built: Capturing() is false and the rest does nothing.
+
+#if defined(DEKI_EDITOR) || defined(DEKI_DEVELOPMENT)
+#define DEKI_FRAME_DEBUG 1
+#endif
 
 #include "DekiRenderingPackage.h"
 
@@ -39,6 +47,15 @@ namespace FrameDebug
 /// A name and a value shown with a step, such as {"Triangles", "1204"}.
 using Detail = std::pair<std::string, std::string>;
 
+/// One draw call of a step: a part of a mesh drawn with one material.
+struct DrawCall
+{
+    std::string name;    // what it drew: "part 3"
+    std::string object;  // whose, when the step draws several objects' (the mirror image)
+    uint32_t triangles = 0;
+    float gpuMs = -1.0f;  // what the GPU took to draw it alone; below 0 when not timed
+};
+
 /// One step of a frame.
 struct Step
 {
@@ -46,6 +63,13 @@ struct Step
     std::string object;  // the object's path, or empty
     std::string target;  // the picture it drew into: "Frame", "3D", ...
     std::vector<Detail> details;
+    // What the GPU took to draw it, each draw alone (deki-3d's draw times),
+    // in milliseconds; below 0 when it was not timed. Its draw calls.
+    float gpuMs = -1.0f;
+    std::vector<DrawCall> draws;
+    // What the CPU took for it, in milliseconds (the 2D, drawn on the CPU in
+    // a frame taken apart); below 0 when not timed.
+    float cpuMs = -1.0f;
     // What it changed: a rectangle of the target and its pixels there after
     // the step, RGBA8, rows packed. Empty when it changed nothing.
     int32_t x = 0;
@@ -71,10 +95,13 @@ struct Capture
     bool full = false;  // it grew too big and stopped taking steps
 };
 
-#ifdef DEKI_EDITOR
+#ifdef DEKI_FRAME_DEBUG
 
-/// Takes the next frame drawn whole.
+/// Takes the next frame drawn whole: the game draws that one frame, running
+/// or paused, and pauses on it.
 DEKI_RENDERING_API void Request();
+/// Lets a game paused on a frame taken go on.
+DEKI_RENDERING_API void Continue();
 /// Whether a frame has been asked for and not yet taken.
 DEKI_RENDERING_API bool Requested();
 /// For the render system: whether this frame is the one asked for. It then
@@ -96,6 +123,10 @@ DEKI_RENDERING_API void AddStepRgba(const char* target, const uint8_t* rgba, int
                                     const char* name, const Deki::Object* object, std::vector<Detail> details = {},
                                     bool always = false);
 
+/// What the GPU took for the step just added (Step::gpuMs), and its draw
+/// calls.
+DEKI_RENDERING_API void TimeLastStep(float ms, std::vector<DrawCall> draws = {});
+
 /// The frame taken, once it is done; false until then. Taking it clears it.
 DEKI_RENDERING_API bool TakeCapture(Capture& out);
 
@@ -107,9 +138,17 @@ DEKI_RENDERING_API bool Replay(const Capture& capture, const std::string& target
 /// An object's path from its root, "Camera/Counter".
 DEKI_RENDERING_API std::string PathOf(const Deki::Object* object);
 
+/// A capture as bytes, to send over a connection (FrameDebugLink), and
+/// back. Unpack is false for bytes that are not one.
+DEKI_RENDERING_API void Pack(const Capture& capture, std::vector<uint8_t>& out);
+DEKI_RENDERING_API bool Unpack(const uint8_t* bytes, size_t size, Capture& out);
+
 #else
 
 inline void Request()
+{
+}
+inline void Continue()
 {
 }
 inline bool Requested()
@@ -136,6 +175,9 @@ inline void AddStep(const char*, const uint8_t*, int32_t, int32_t, Deki::ColorFo
 }
 inline void AddStepRgba(const char*, const uint8_t*, int32_t, int32_t, const char*, const Deki::Object*,
                         std::vector<Detail> = {}, bool = false)
+{
+}
+inline void TimeLastStep(float, std::vector<DrawCall> = {})
 {
 }
 

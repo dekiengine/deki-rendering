@@ -1018,8 +1018,14 @@ TEST(RedrawChanges, TheFrameDebuggerTakesAFrameApart)
     Square* mover = f.Add("mover", -1.5f, 0.6f, 0xF800, 2);
     f.Frame();
 
+    // Asked for, the game pauses with one frame to draw: the one taken.
+    Deki::Engine& engine = Deki::Engine::GetInstance();
+    engine.SetPaused(false);
     FrameDebug::Request();
     EXPECT_TRUE(FrameDebug::Requested());
+    EXPECT_TRUE(engine.IsPaused());
+    EXPECT_TRUE(engine.TakeStepFrame()) << "one frame to draw";
+    EXPECT_FALSE(engine.TakeStepFrame());
     f.Frame();
     EXPECT_TRUE(f.Shows());
     FrameDebug::Capture capture;
@@ -1055,9 +1061,66 @@ TEST(RedrawChanges, TheFrameDebuggerTakesAFrameApart)
     EXPECT_EQ(differ, 0);
     EXPECT_FALSE(FrameDebug::Replay(capture, "3D", 0, rgba)) << "no such picture";
 
+    // The game is paused on the frame taken; asked again while paused, it
+    // draws that one frame; Continue lets it go on.
+    EXPECT_TRUE(engine.IsPaused());
+    EXPECT_FALSE(engine.TakeStepFrame());
+    FrameDebug::Request();
+    EXPECT_TRUE(engine.TakeStepFrame()) << "one frame to draw";
+    EXPECT_FALSE(engine.TakeStepFrame());
+    f.Frame();
+    ASSERT_TRUE(FrameDebug::TakeCapture(capture));
+    EXPECT_TRUE(engine.IsPaused());
+    FrameDebug::Continue();
+    EXPECT_FALSE(engine.IsPaused());
+
     // After it, changes are drawn as before.
     mover->GetOwner()->SetX(0.4f);
     f.Frame();
     EXPECT_TRUE(f.Shows());
     EXPECT_FALSE(FrameDebug::Capturing());
+}
+
+TEST(RedrawChanges, AFrameTakenTravelsAsBytes)
+{
+    Fixture f(Mode::WholeFrames);
+    f.Add("still", 0.2f, -0.1f, 0x07E0);
+    f.Frame();
+    FrameDebug::Request();
+    f.Frame();
+    FrameDebug::Capture capture;
+    ASSERT_TRUE(FrameDebug::TakeCapture(capture));
+    FrameDebug::Continue();
+    ASSERT_FALSE(capture.steps.empty());
+    capture.steps.back().gpuMs = 1.5f;
+    capture.steps.back().draws.push_back({ "part 2", "Trees", 96, 0.25f });
+
+    std::vector<uint8_t> bytes;
+    FrameDebug::Pack(capture, bytes);
+    FrameDebug::Capture back;
+    ASSERT_TRUE(FrameDebug::Unpack(bytes.data(), bytes.size(), back));
+    ASSERT_EQ(back.targets.size(), capture.targets.size());
+    ASSERT_EQ(back.steps.size(), capture.steps.size());
+    for (size_t i = 0; i < capture.steps.size(); ++i)
+    {
+        const FrameDebug::Step& a = capture.steps[i];
+        const FrameDebug::Step& b = back.steps[i];
+        EXPECT_EQ(a.name, b.name);
+        EXPECT_EQ(a.object, b.object);
+        EXPECT_EQ(a.details, b.details);
+        EXPECT_EQ(a.rgba, b.rgba);
+        EXPECT_EQ(a.x, b.x);
+        EXPECT_EQ(a.width, b.width);
+        EXPECT_EQ(a.cpuMs, b.cpuMs);
+        EXPECT_GE(a.cpuMs, 0.0f) << "each step's CPU time";
+    }
+    EXPECT_EQ(back.steps.back().gpuMs, 1.5f);
+    ASSERT_EQ(back.steps.back().draws.size(), 1u);
+    EXPECT_EQ(back.steps.back().draws[0].object, "Trees");
+    EXPECT_EQ(back.steps.back().draws[0].triangles, 96u);
+
+    // Cut short, or not one at all, it does not read.
+    EXPECT_FALSE(FrameDebug::Unpack(bytes.data(), bytes.size() / 2, back));
+    bytes[0] ^= 0xFF;
+    EXPECT_FALSE(FrameDebug::Unpack(bytes.data(), bytes.size(), back));
 }
