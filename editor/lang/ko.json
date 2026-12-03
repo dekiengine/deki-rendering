@@ -131,7 +131,6 @@
     "The programs it compiled to: one for each way a package draws with it, from the functions it defines.": "컴파일된 프로그램입니다. 정의한 함수에 따라 패키지가 그리는 방식마다 하나씩 만들어집니다.",
     "Cost on the GPU": "GPU 비용",
     "No package that measures shaders is loaded. deki-mali measures them for Mali GPUs.": "셰이더를 측정하는 패키지가 로드되지 않았습니다. Mali GPU는 deki-mali가 측정합니다.",
-    "Look Again": "다시 찾기",
     "GPU": "GPU",
     "The GPU to measure on. The project's boards come first, as their platforms name them.": "측정할 GPU입니다. 프로젝트의 보드가 플랫폼이 지정한 이름으로 먼저 나옵니다.",
     "Cycles a core spends on each pixel this program draws, in its busiest unit.": "이 프로그램이 그리는 픽셀 하나마다 코어가 가장 바쁜 유닛에서 쓰는 사이클 수입니다.",
@@ -149,5 +148,13 @@
     "16-bit math": "16비트 연산",
     "How much of the arithmetic runs at half precision, which many GPUs run at twice the rate.": "연산 중 반정밀도로 실행되는 비율입니다. 많은 GPU가 반정밀도를 두 배 속도로 처리합니다.",
     "Per pixel": "픽셀당",
-    "Per vertex": "정점당"
+    "Per vertex": "정점당",
+    "Shader Cost": "셰이더 비용",
+    "Pick Shader": "셰이더 선택",
+    "Measure Again": "다시 측정",
+    "File": "파일",
+    "(none)": "(없음)",
+    "Select a .shader in the Asset Browser, or pick one.": "에셋 브라우저에서 .shader를 선택하거나 여기서 고르세요.",
+    "Open Shader Cost": "셰이더 비용 열기",
+    "What each program costs on a GPU, in the Shader Cost window.": "각 프로그램의 GPU 비용을 셰이더 비용 창에서 봅니다."
 }

@@ -16,7 +16,9 @@
 //                   or "screenshot" for the next frame shown)
 //   game to editor: kState (one byte: paused or not), kFrame (FrameDebug::Pack),
 //                   kReply (a line of text: what a command did; for timing,
-//                   a JSON object of the frames measured), kPicture (a
+//                   a JSON object of the frames measured, with the GPU's own
+//                   counters a frame where a package reads them,
+//                   GpuCounters.h), kPicture (a
 //                   screenshot: width and height, 32-bit little-endian each,
 //                   then RGB8 rows, top first)
 //

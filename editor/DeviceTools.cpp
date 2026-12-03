@@ -354,8 +354,9 @@ public:
     {
         return "Measure a game running on a device (a development build): its frames over `seconds` after "
                "`settle`, as the game itself times them (average, median, 95th percentile and longest frame, "
-               "fps, and the engine's update, render and present). `lines` are device_tweak changes made first, "
-               "so a variant takes seconds: e.g. [\"fps 0\", \"hide Root/Ground/Grass\"]. Changes stay until "
+               "fps, and the engine's update, render and present), and the GPU's own counters a frame where a "
+               "package reads them (\"gpu\": deki-mali on a Mali; else \"gpuMissing\" says why). `lines` are "
+               "device_tweak changes made first, so a variant takes seconds: e.g. [\"fps 0\", \"hide Root/Ground/Grass\"]. Changes stay until "
                "undone (show, set back) or the game restarts.";
     }
     const char* GetInputSchema() const override

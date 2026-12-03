@@ -131,7 +131,6 @@
     "The programs it compiled to: one for each way a package draws with it, from the functions it defines.": "它编译成的程序：根据它定义的函数，每个包用它绘制的方式各一个。",
     "Cost on the GPU": "在 GPU 上的开销",
     "No package that measures shaders is loaded. deki-mali measures them for Mali GPUs.": "没有加载可测量着色器的包。deki-mali 可在 Mali GPU 上测量。",
-    "Look Again": "重新查找",
     "GPU": "GPU",
     "The GPU to measure on. The project's boards come first, as their platforms name them.": "用于测量的 GPU。项目的板子按其平台给出的名称排在前面。",
     "Cycles a core spends on each pixel this program draws, in its busiest unit.": "此程序绘制每个像素时，核心在最繁忙单元上花费的周期数。",
@@ -149,5 +148,13 @@
     "16-bit math": "16 位运算",
     "How much of the arithmetic runs at half precision, which many GPUs run at twice the rate.": "以半精度运行的运算所占比例，许多 GPU 以两倍速度运行半精度。",
     "Per pixel": "每像素",
-    "Per vertex": "每顶点"
+    "Per vertex": "每顶点",
+    "Shader Cost": "着色器开销",
+    "Pick Shader": "选择着色器",
+    "Measure Again": "重新测量",
+    "File": "文件",
+    "(none)": "（无）",
+    "Select a .shader in the Asset Browser, or pick one.": "在资源浏览器中选择一个 .shader，或在这里选择。",
+    "Open Shader Cost": "打开着色器开销",
+    "What each program costs on a GPU, in the Shader Cost window.": "在“着色器开销”窗口中查看每个程序在 GPU 上的开销。"
 }

@@ -6,6 +6,7 @@
 
 #include "DekiRenderSystem.h"
 #include "DevTweaks.h"
+#include "GpuCounters.h"
 #include "PixelFormat.h"
 #ifdef DEKI_CAPABILITY_OPENGL
 #include "GLPresenter.h"
@@ -221,6 +222,11 @@ Clock::time_point s_LastPass;
 std::vector<float> s_FrameMs;
 double s_UpdateMs = 0.0, s_RenderMs = 0.0, s_PresentMs = 0.0;
 
+// The GPU's own counters over the same frames, where a package reads them
+// (GpuCounters.h); else why not.
+GpuCounterSource* s_Counting = nullptr;
+std::string s_CountersMissing;
+
 // "screenshot": the next frame shown is sent while this is set. Without a GL
 // presenter, the engine's frame buffer, given this many passes to have one.
 bool s_PictureWanted = false;
@@ -248,6 +254,71 @@ void SendState()
     {
         DropEditor();
     }
+}
+
+void StartCounters()
+{
+    s_Counting = nullptr;
+    s_CountersMissing.clear();
+    for (GpuCounterSource* source : GpuCounterSources())
+    {
+        std::string error;
+        if (source->Start(error))
+        {
+            s_Counting = source;
+            return;
+        }
+        s_CountersMissing += (s_CountersMissing.empty() ? "" : "; ") + error;
+    }
+    if (s_CountersMissing.empty())
+    {
+        s_CountersMissing = "no package here reads this GPU's counters";
+    }
+}
+
+/// Writes JSON text without its quotes going wrong.
+std::string Quoted(const std::string& text)
+{
+    std::string out = "\"";
+    for (char c : text)
+    {
+        if (c == '"' || c == '\\')
+        {
+            out += '\\';
+        }
+        out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    }
+    return out + "\"";
+}
+
+/// The counters over the frames timed, as a JSON field: "gpu" with each a
+/// frame, or "gpuMissing" with why there are none.
+std::string TakeCounters(uint32_t frames)
+{
+    if (!s_Counting)
+    {
+        return ",\"gpuMissing\":" + Quoted(s_CountersMissing);
+    }
+    const Deki::Engine& engine = Deki::Engine::GetInstance();
+    const uint32_t pixels = static_cast<uint32_t>(engine.GetScreenWidth()) * engine.GetScreenHeight();
+    std::string gpu;
+    std::vector<GpuCounter> counters;
+    const bool taken = s_Counting->Take(frames, pixels, gpu, counters);
+    s_Counting->Stop();
+    s_Counting = nullptr;
+    if (!taken)
+    {
+        return ",\"gpuMissing\":\"the GPU's counters gave nothing\"";
+    }
+    std::string out = ",\"gpu\":{\"name\":" + Quoted(gpu) + ",\"perFrame\":[";
+    for (size_t i = 0; i < counters.size(); ++i)
+    {
+        char value[64];
+        std::snprintf(value, sizeof(value), "%.6g", counters[i].value);
+        out += (i ? ",{" : "{") + std::string("\"name\":") + Quoted(counters[i].name) + ",\"value\":" + value +
+               ",\"unit\":" + Quoted(counters[i].unit) + "}";
+    }
+    return out + "]}";
 }
 
 /// Counts this pass of the main loop as a frame while timing, and sends what
@@ -289,7 +360,9 @@ void TimeFrames()
                   static_cast<unsigned>(n), n ? sum / n : 0.0, n && sum > 0.0 ? 1000.0 * n / sum : 0.0, at(0.5),
                   at(0.95), n ? sorted.back() : 0.0f, n ? s_UpdateMs / n : 0.0, n ? s_RenderMs / n : 0.0,
                   n ? s_PresentMs / n : 0.0);
-    Reply(text);
+    std::string reply = text;
+    reply.insert(reply.size() - 1, TakeCounters(static_cast<uint32_t>(n)));
+    Reply(reply);
 }
 
 template <Deki::ColorFormat F>
@@ -385,6 +458,11 @@ void Command(const std::string& line)
         s_FrameMs.clear();
         s_UpdateMs = s_RenderMs = s_PresentMs = 0.0;
         s_LastPass = Clock::time_point{};
+        if (s_Counting)
+        {
+            s_Counting->Stop();
+        }
+        StartCounters();
         s_TimingEnds = Clock::now() + std::chrono::milliseconds(static_cast<long long>(seconds * 1000.0));
         return;
     }

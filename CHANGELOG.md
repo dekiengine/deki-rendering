@@ -11,13 +11,21 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
-- **What a shader costs on the GPU**: a `.shader`'s Inspector lists the
-  programs it compiled to and, where a package measures shaders for a GPU
-  (deki-mali for Mali), what each costs there: cycles a pixel and a vertex,
-  registers, thread occupancy, bytes spilled and 16-bit math. The GPU picked
-  first is the one the project's boards name (a platform's `gpu` option).
-  `shader_cost` gives agents the same. Packages measure through
-  `ShaderCostSource` (`editor/ShaderCost.h`).
+- **Shader Cost window** (Tools > Rendering > Shader Cost): where a package
+  measures shaders for a GPU (deki-mali for Mali), what each program of the
+  `.shader` selected in the Asset Browser costs there: cycles a pixel and a
+  vertex, registers, thread occupancy, bytes spilled and 16-bit math. The GPU
+  picked first is the one the project's boards name (a platform's `gpu`
+  option). A `.shader`'s Inspector lists the programs it compiled to and
+  opens the window. `shader_cost` gives agents the same. Packages measure
+  through `ShaderCostSource` (`editor/ShaderCost.h`).
+- **The GPU's own counters in `device_timing`**: where a package reads a
+  GPU's hardware counters (deki-mali on a Mali), a development build's
+  measurement also says what the GPU did a frame: busy cycles, pixel and
+  vertex work, pixels shaded per screen pixel, triangles, memory read and
+  written. Nothing to set up in a scene: packages add a `GpuCounterSource`
+  (`GpuCounters.h`) when linked in, and nothing is read until a measurement
+  asks.
 - **`move <path> x y z`**, a device tweak: puts an object at that place in
   the world on a development build, as `hide`, `show` and `set` change it.
 - **`device_screen`**: an editor tool that saves what a development build's

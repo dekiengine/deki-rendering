@@ -131,7 +131,6 @@
     "The programs it compiled to: one for each way a package draws with it, from the functions it defines.": "コンパイルされたプログラムです。定義している関数から、パッケージが描画に使う方法ごとに一つずつ作られます。",
     "Cost on the GPU": "GPU でのコスト",
     "No package that measures shaders is loaded. deki-mali measures them for Mali GPUs.": "シェーダーを計測するパッケージが読み込まれていません。Mali GPU 向けには deki-mali が計測します。",
-    "Look Again": "再検索",
     "GPU": "GPU",
     "The GPU to measure on. The project's boards come first, as their platforms name them.": "計測に使う GPU です。プロジェクトのボードが、そのプラットフォームが示す名前で先に並びます。",
     "Cycles a core spends on each pixel this program draws, in its busiest unit.": "このプログラムが描く 1 ピクセルごとに、コアが最も忙しいユニットで費やすサイクル数です。",
@@ -149,5 +148,13 @@
     "16-bit math": "16 ビット演算",
     "How much of the arithmetic runs at half precision, which many GPUs run at twice the rate.": "演算のうち半精度で行われる割合です。多くの GPU は半精度を 2 倍の速さで処理します。",
     "Per pixel": "ピクセルあたり",
-    "Per vertex": "頂点あたり"
+    "Per vertex": "頂点あたり",
+    "Shader Cost": "シェーダーのコスト",
+    "Pick Shader": "シェーダーを選ぶ",
+    "Measure Again": "再計測",
+    "File": "ファイル",
+    "(none)": "（なし）",
+    "Select a .shader in the Asset Browser, or pick one.": "アセットブラウザーで .shader を選択するか、ここで選んでください。",
+    "Open Shader Cost": "シェーダーのコストを開く",
+    "What each program costs on a GPU, in the Shader Cost window.": "各プログラムの GPU でのコストを「シェーダーのコスト」ウィンドウで表示します。"
 }
