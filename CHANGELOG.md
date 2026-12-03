@@ -11,6 +11,13 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **What a shader costs on the GPU**: a `.shader`'s Inspector lists the
+  programs it compiled to and, where a package measures shaders for a GPU
+  (deki-mali for Mali), what each costs there: cycles a pixel and a vertex,
+  registers, thread occupancy, bytes spilled and 16-bit math. The GPU picked
+  first is the one the project's boards name (a platform's `gpu` option).
+  `shader_cost` gives agents the same. Packages measure through
+  `ShaderCostSource` (`editor/ShaderCost.h`).
 - **`move <path> x y z`**, a device tweak: puts an object at that place in
   the world on a development build, as `hide`, `show` and `set` change it.
 - **`device_screen`**: an editor tool that saves what a development build's
