@@ -11,6 +11,8 @@ alongside one that has them.
 ## Unreleased
 
 ### Added
+- **`move <path> x y z`**, a device tweak: puts an object at that place in
+  the world on a development build, as `hide`, `show` and `set` change it.
 - **`device_screen`**: an editor tool that saves what a development build's
   screen shows on a device as a PNG, over the Frame Debugger's link (its
   `screenshot` command): the frame as the window shows it, read before the

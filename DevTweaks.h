@@ -9,6 +9,8 @@
 //
 //   hide <path>                              the object is made inactive
 //   show <path>                              and active again
+//   move <path> <x> <y> <z>                  the object is put there in the
+//                                            world
 //   set <path> <Component> <field> <number>  a number, bool (0 or 1) or
 //                                            enum (its value) field
 //   fps <number>                             the frame rate the main loop

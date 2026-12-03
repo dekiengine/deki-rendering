@@ -116,6 +116,23 @@ Result Apply(const std::string& line, std::string& said)
                         : "the frame rate aimed for is " + std::to_string(fps);
         return Result::Done;
     }
+    // move <path> x y z: puts the object there in the world.
+    float to[3] = {};
+    if (std::strcmp(word, "move") == 0 && std::sscanf(line.c_str(), "%*15s %*255s %f %f %f", &to[0], &to[1], &to[2]) == 3)
+    {
+        Deki::Object* obj = FindByPath(path);
+        if (!obj)
+        {
+            said = std::string("no object ") + path;
+            return Result::NotYet;
+        }
+        obj->SetWorldPosition(to[0], to[1]);
+        obj->SetZ(to[2]);
+        char text[96];
+        std::snprintf(text, sizeof(text), "moved %s to %g %g %g", path, to[0], to[1], to[2]);
+        said = text;
+        return Result::Done;
+    }
     const bool hide = std::strcmp(word, "hide") == 0;
     const bool show = std::strcmp(word, "show") == 0;
     const bool set = std::strcmp(word, "set") == 0 && words == 5;
