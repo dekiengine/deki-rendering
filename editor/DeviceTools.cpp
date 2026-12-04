@@ -307,7 +307,9 @@ bool SendTweaks(const json& lines, json& replies, std::string& error)
 constexpr const char* kLinkTweakHelp =
     "Lines (changes made at once, kept until the game restarts): `hide <path>`, `show <path>`, "
     "`set <path> <Component> <field> <number>` (number, bool 0/1 or enum value), `fps <n>` (frame rate aimed "
-    "for; 0 for no limit). A path is names from the scene's top, '/' between (\"Root/Ground/Objects\"); a "
+    "for; 0 for no limit), `move <path> <x> <y> <z>`, `turn <path> <x> <y>` (radians about x and y), `where "
+    "<path>` (says the move and turn lines that put it back). A path is names from the scene's top, '/' between (\"Root/Ground/Objects\"), in "
+    "double quotes when a name has spaces; a "
     "component its full class name (\"DekiRendering::Light\").";
 
 class DeviceTweakTool : public CliTool
@@ -324,7 +326,7 @@ public:
     {
         return R"JSON({"type":"object","properties":{
 "device":{"type":"string","description":"user@host; default: the Frame Debugger's device"},
-"lines":{"type":"array","items":{"type":"string"},"description":"hide <path> | show <path> | set <path> <Component> <field> <number> | fps <n>"}},
+"lines":{"type":"array","items":{"type":"string"},"description":"hide <path> | show <path> | set <path> <Component> <field> <number> | fps <n> | move <path> <x> <y> <z> | turn <path> <x> <y> | where <path>"}},
 "required":["lines"]})JSON";
     }
     bool Run(const CliToolContext&, const std::string& argsJson, std::string& resultJson, std::string& error) override
