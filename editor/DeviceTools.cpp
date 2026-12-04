@@ -326,7 +326,7 @@ public:
     {
         return R"JSON({"type":"object","properties":{
 "device":{"type":"string","description":"user@host; default: the Frame Debugger's device"},
-"lines":{"type":"array","items":{"type":"string"},"description":"hide <path> | show <path> | set <path> <Component> <field> <number> | fps <n> | move <path> <x> <y> <z> | turn <path> <x> <y> | where <path>"}},
+"lines":{"type":"array","items":{"type":"string"},"description":"hide <path> | show <path> | set <path> <Component> <field> <number> (a vector's part as field.x, .y or .z) | fps <n> | move <path> <x> <y> <z> | turn <path> <x> <y> | where <path>"}},
 "required":["lines"]})JSON";
     }
     bool Run(const CliToolContext&, const std::string& argsJson, std::string& resultJson, std::string& error) override

@@ -28,6 +28,11 @@ alongside one that has them.
   asks.
 - **`move <path> x y z`**, a device tweak: puts an object at that place in
   the world on a development build, as `hide`, `show` and `set` change it.
+- **More device tweaks**: `turn <path> <x> <y>` turns an object (a camera's
+  pitch and yaw, in radians), `where <path>` says the `move` and `turn`
+  lines that put it back, a name with spaces goes in double quotes, and
+  `set` takes one part of a vector as `field.x`, `.y` or `.z` (a Mesh's
+  `shaderParams.z`).
 - **`device_screen`**: an editor tool that saves what a development build's
   screen shows on a device as a PNG, over the Frame Debugger's link (its
   `screenshot` command): the frame as the window shows it, read before the

@@ -228,8 +228,32 @@ Result Apply(const std::string& line, std::string& said)
         said = std::string(path) + " has no " + component;
         return Result::Failed;
     }
-    const Deki::FieldRef* ref = Deki::ComponentRegistry::Instance().FindField(type, Deki::HashString(field));
-    if (!ref || !WriteNumber(reinterpret_cast<uint8_t*>(target) + ref->offset, *ref, value))
+    // A vector's part by its letter: shaderParams.y.
+    std::string name = field;
+    int part = -1;
+    if (name.size() > 2 && name[name.size() - 2] == '.')
+    {
+        part = name.back() == 'x' ? 0 : (name.back() == 'y' ? 1 : (name.back() == 'z' ? 2 : -1));
+        name.resize(name.size() - 2);
+    }
+    const Deki::FieldRef* ref = Deki::ComponentRegistry::Instance().FindField(type, Deki::HashString(name.c_str()));
+    bool written = false;
+    if (ref && part >= 0)
+    {
+        using T = Deki::PropertyType;
+        const T kind = static_cast<T>(ref->type);
+        if ((kind == T::Vector3 && part < 3) || (kind == T::Vector2 && part < 2))
+        {
+            reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(target) + ref->offset)[part] =
+                static_cast<float>(value);
+            written = true;
+        }
+    }
+    else if (ref)
+    {
+        written = WriteNumber(reinterpret_cast<uint8_t*>(target) + ref->offset, *ref, value);
+    }
+    if (!written)
     {
         said = std::string(component) + " has no number field " + field;
         return Result::Failed;
