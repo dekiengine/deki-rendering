@@ -8,7 +8,7 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
-## Unreleased
+## 0.50.0
 
 ### Added
 - **Shader Cost window** (Tools > Rendering > Shader Cost): where a package
@@ -168,6 +168,8 @@ alongside one that has them.
   2x, 3x and 4x, clipped).
 
 ### Changed
+- `minEngine` 0.50.0: uses what is new in engine 0.50.0, so an older editor keeps
+  this package's previous version.
 - `DeferredClear::runLit` is gone: the clear is never lit, so it always
   runs plain (`run`). A frame of only the clear is not lit, so nothing needs
   the lit clear any more.
