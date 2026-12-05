@@ -5,6 +5,7 @@
 #include "RenderProfiler.h"
 #include "WholeScaleRows.h"
 #include "ExternalAllocator.h"
+#include <deki/ThreadLocal.h>
 #include <cmath>
 #include <algorithm>
 #include <atomic>
@@ -96,10 +97,11 @@ static int32_t s_ParallelMinPixels = 0;
 // Playing a recorded frame back (PlayRecording), on each thread that does:
 // the clip its blits keep to, and the state of its own they use in place of
 // QuadBlit's shared state (the clip stack, the tint tables, the row split,
-// the copies running, the profiler). Null otherwise.
+// the copies running, the profiler). Null otherwise. Plain statics on
+// Tactility, which has no thread-local storage and plays on one task.
 struct PlayState;
-static thread_local PlayState* t_Play = nullptr;
-static thread_local const ClipRect* t_PlayClip = nullptr;
+static DEKI_THREAD_LOCAL PlayState* t_Play = nullptr;
+static DEKI_THREAD_LOCAL const ClipRect* t_PlayClip = nullptr;
 
 // The buffer whose blits are recorded (BeginRecording), or null.
 static const uint8_t* s_RecordTarget = nullptr;
