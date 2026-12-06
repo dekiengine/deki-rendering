@@ -249,17 +249,29 @@ std::vector<GpuEntry> TakeGpu(uint32_t& frames)
 
 namespace
 {
+// A C++ library built for one thread (the Pico SDK's) has no std::mutex.
+// There is no other thread to keep out there, so the lock does nothing.
+#if defined(__STDCPP_THREADS__)
+using SpansLock = std::mutex;
+#else
+struct SpansLock
+{
+    void lock() {}
+    void unlock() {}
+};
+#endif
+
 // Spans not yet taken; a timeline takes them every frame, so past this many
 // nobody is.
 constexpr size_t kMostSpans = 4096;
 bool s_WantSpans = false;
 std::vector<GpuSpan> s_Spans;
-std::mutex s_SpansMutex;
+SpansLock s_SpansMutex;
 }  // namespace
 
 void WantGpuSpans(bool want)
 {
-    std::lock_guard<std::mutex> lock(s_SpansMutex);
+    std::lock_guard<SpansLock> lock(s_SpansMutex);
     s_WantSpans = want;
     if (!want)
     {
@@ -274,7 +286,7 @@ bool GpuSpansWanted()
 
 void AddGpuSpan(const char* name, uint64_t startUs, uint64_t endUs)
 {
-    std::lock_guard<std::mutex> lock(s_SpansMutex);
+    std::lock_guard<SpansLock> lock(s_SpansMutex);
     if (!s_WantSpans || !name)
     {
         return;
@@ -288,7 +300,7 @@ void AddGpuSpan(const char* name, uint64_t startUs, uint64_t endUs)
 
 std::vector<GpuSpan> TakeGpuSpans()
 {
-    std::lock_guard<std::mutex> lock(s_SpansMutex);
+    std::lock_guard<SpansLock> lock(s_SpansMutex);
     std::vector<GpuSpan> out;
     out.swap(s_Spans);
     return out;

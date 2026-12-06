@@ -8,6 +8,14 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Fixed
+- **Builds for a Pico again.** The Render Profiler's GPU spans and the GPU
+  counters list locked with `std::mutex`, which the Pico SDK's C++ library
+  does not have, so every PicoCalc build failed. Where there are no threads
+  the lock does nothing.
+
 ## 0.50.0
 
 ### Added
