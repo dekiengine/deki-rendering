@@ -101,6 +101,12 @@ public:
         return nullptr;
     }
 
+    /// Frames are drawn whole and sent with Present or PresentRegions, not
+    /// PresentStrip. Called once rendering is set up, before a scene loads:
+    /// a display that sends whole frames through buffers of its own makes them
+    /// now, while the memory is still there.
+    virtual void WillPresentWholeFrames() {}
+
 protected:
     ~IScanOrderedDisplay() = default;
 };

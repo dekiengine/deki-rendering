@@ -328,22 +328,29 @@ bool DekiRenderSystem::Setup(int32_t width, int32_t height, Deki::ColorFormat fo
     }
 
     // Prefer a buffer the display provides; it saves a memcpy in Present.
-    if (TryAdoptDisplayBuffer())
+    if (!TryAdoptDisplayBuffer())
     {
-        return true;
+        // No display yet, or its buffer does not match: allocate our own now.
+        // Setup must leave a usable buffer or fail; returning true with a null
+        // buffer would draw nothing and report no error.
+        int bytesPerPixel = GetBytesPerPixel(format);
+        size_t bufferSize =
+            static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(bytesPerPixel);
+        m_RenderBuffer = static_cast<uint8_t*>(Deki::Memory::Allocate(bufferSize, Deki::Memory::Internal));
+        if (!m_RenderBuffer)
+        {
+            DEKI_LOG_ERROR("DekiRenderSystem::Setup: failed to allocate %zu-byte framebuffer (%dx%d)", bufferSize,
+                           width, height);
+            return false;
+        }
     }
 
-    // No display yet, or its buffer does not match: allocate our own now.
-    // Setup must leave a usable buffer or fail; returning true with a null
-    // buffer would draw nothing and report no error.
-    int bytesPerPixel = GetBytesPerPixel(format);
-    size_t bufferSize = static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(bytesPerPixel);
-    m_RenderBuffer = static_cast<uint8_t*>(Deki::Memory::Allocate(bufferSize, Deki::Memory::Internal));
-    if (!m_RenderBuffer)
+    // After the framebuffer, which needs the largest block. Made on the first
+    // frame instead, the display's buffers would come out of what the scene
+    // loaded before it left for drivers: on a T-Deck, 1 KB of DMA memory.
+    if (IScanOrderedDisplay* scan = FindScanOrderedDisplay(Deki::Engine::GetInstance().GetDisplay()))
     {
-        DEKI_LOG_ERROR("DekiRenderSystem::Setup: failed to allocate %zu-byte framebuffer (%dx%d)", bufferSize, width,
-                       height);
-        return false;
+        scan->WillPresentWholeFrames();
     }
     return true;
 }
@@ -961,9 +968,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     {
         --m_TwoCoresWait;
     }
-    else if ((!partial || (m_TwoCoresForParts && PartWorthTwoCores(*changes, scan))) && !whole &&
-             !m_BandColumns && !m_TwoCoresOff &&
-             QuadBlit::GetParallelRows() &&
+    else if ((!partial || (m_TwoCoresForParts && PartWorthTwoCores(*changes, scan))) && !whole && !m_BandColumns &&
+             !m_TwoCoresOff && QuadBlit::GetParallelRows() &&
              DrawStripsOnTwoCores(scene, camera, scan, display, clear, partial ? changes : nullptr))
     {
         m_ForceFull = false;
@@ -997,7 +1003,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             const int32_t sh = strip.Height();
             const size_t stripPitch = static_cast<size_t>(sw) * bpp;
             uint8_t* const wholeAt =
-                whole ? whole + static_cast<size_t>(strip.top) * pitch + static_cast<size_t>(strip.left) * bpp : nullptr;
+                whole ? whole + static_cast<size_t>(strip.top) * pitch + static_cast<size_t>(strip.left) * bpp
+                      : nullptr;
             // The strip's buffer: one the display lends, which it then sends as
             // it is, or our own.
             uint8_t* buffer = scan && scan->LendsStripBuffers() ? scan->GetStripBuffer(stripPitch * sh) : nullptr;

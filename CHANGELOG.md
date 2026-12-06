@@ -10,6 +10,11 @@ alongside one that has them.
 
 ## Unreleased
 
+### Added
+- `IScanOrderedDisplay::WillPresentWholeFrames()`: rendering calls it once
+  set up for whole frames, before a scene loads, so a display can make the
+  buffers it sends them through while the memory is still there.
+
 ### Fixed
 - **Builds for a Pico again.** The Render Profiler's GPU spans and the GPU
   counters list locked with `std::mutex`, which the Pico SDK's C++ library

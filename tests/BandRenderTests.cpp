@@ -268,8 +268,8 @@ namespace
 class PlaceRenderer : public DekiRenderer
 {
 public:
-    std::vector<Deki::Rect> strips;  // each Render()'s place in the view
-    bool inStrips = true;            // false: as a frame with a 3D mesh, drawn whole
+    std::vector<Deki::Rect> strips;   // each Render()'s place in the view
+    bool inStrips = true;             // false: as a frame with a 3D mesh, drawn whole
     const uint8_t* drewIn = nullptr;  // the buffer of the last Render()
 
     uint32_t GetRendererType() const override { return 0x504C4345; }
@@ -302,8 +302,10 @@ public:
     bool lends = false;  // lends frames to draw whole frames in (LendFrame)
     std::vector<uint8_t> lent = std::vector<uint8_t>(kW * kH * 2);
     int lendings = 0;
+    int toldWhole = 0;  // WillPresentWholeFrames calls
 
     ScanOrder GetScanOrder() const override { return order; }
+    void WillPresentWholeFrames() override { ++toldWhole; }
     uint8_t* LendFrame(size_t bytes) override
     {
         if (!lends || bytes != lent.size())
@@ -463,6 +465,15 @@ TEST(ScanOrderStrips, AnotherDisplaysOrderIsNotUsed)
     ASSERT_TRUE(f.system.SetBandRows(8));
     EXPECT_FALSE(f.system.IsBandColumns());
     RegisterScanOrderedDisplay(&other, nullptr);
+}
+
+// Set up for whole frames, the display is told so before any scene loads,
+// so it can make what it sends them through while the memory is still there.
+TEST(ScanOrderStrips, SetupTellsTheDisplayFramesAreWhole)
+{
+    ScanFixture f(ScanOrder::RowsDown);
+    EXPECT_EQ(f.scan.toldWhole, 1);
+    EXPECT_TRUE(f.scan.sent.empty()) << "told before the first frame";
 }
 
 // A frame that cannot be drawn in strips, drawn anew all over, is drawn in a
