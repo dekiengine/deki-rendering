@@ -83,7 +83,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.50.0</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.50.1</span>
    </div>
    <div id="projectbrief">Deki package reference</div>
   </td>
@@ -141,7 +141,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>Core rendering system with camera and renderer components</p>
-<p>Repository: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · Latest release: 0.50.0 · Needs engine 0.50.0+</p>
+<p>Repository: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · Latest release: 0.50.1 · Needs engine 0.50.0+</p>
 <p>Install with <span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span>, or from the Package Manager. The engine's own components and C++ API are in the <a href="https://dekiengine.github.io/docs/">Deki docs</a>.</p>
 <p>Shown in the editor as <b>Rendering</b>.</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -266,8 +266,20 @@ Rendering settings</h2>
 <h1 class="doxsection"><a class="anchor" id="changelog"></a>
 Changelog</h1>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.50.0</h2>
+0.50.1</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Added</h2>
+<ul>
+<li><span class="tt">IScanOrderedDisplay::WillPresentWholeFrames()</span>: rendering calls it once set up for whole frames, before a scene loads, so a display can make the buffers it sends them through while the memory is still there.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+Fixed</h2>
+<ul>
+<li><b>Builds for a Pico again.</b> The Render Profiler's GPU spans and the GPU counters list locked with <span class="tt">std::mutex</span>, which the Pico SDK's C++ library does not have, so every PicoCalc build failed. Where there are no threads the lock does nothing.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+0.50.0</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
 Added</h2>
 <ul>
 <li><b>Shader Cost window</b> (Tools &gt; Rendering &gt; Shader Cost): where a package measures shaders for a GPU (deki-mali for Mali), what each program of the <span class="tt">.shader</span> selected in the Asset Browser costs there: cycles a pixel and a vertex, registers, thread occupancy, bytes spilled and 16-bit math. The GPU picked first is the one the project's boards name (a platform's <span class="tt">gpu</span> option). A <span class="tt">.shader</span>'s Inspector lists the programs it compiled to and opens the window. <span class="tt">shader_cost</span> gives agents the same. Packages measure through <span class="tt">ShaderCostSource</span> (<span class="tt">editor/ShaderCost.h</span>).</li>
@@ -305,7 +317,7 @@ Added</h2>
 <li><span class="tt">QuadBlit::SetScaledCacheLimits</span>: a platform with memory to spare lets the scaled cache hold more than its 256 KB and 64 sizes. <span class="tt">RenderProfiler::AddPath</span> takes a count of blits (1 by default).</li>
 <li>A plain opaque RGB565 source at a whole-number scale takes a path of its own (<span class="tt">RepeatRows</span>): each pixel repeated across a row as stored, the row then copied down. The same pixels as before (checked against the pipeline at 2x, 3x and 4x, clipped).</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
 Changed</h2>
 <ul>
 <li><span class="tt">minEngine</span> 0.50.0: uses what is new in engine 0.50.0, so an older editor keeps this package's previous version.</li>
@@ -315,7 +327,7 @@ Changed</h2>
 <li>Objects outside a strip are passed over in the frame's later strips outside their reach (outside the whole view, in all of them), instead of being looked at in every strip until the one they draw in. On an ESP32-P4 strips of the farm went from about 1,550 objects looked at a frame to 950.</li>
 <li>In Auto, a display that offers strips (<span class="tt">RegisterScanOrderedDisplay</span>) gets them when its whole frame does not fit in internal RAM, whether or not it takes partial frames.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
 Fixed</h2>
 <ul>
 <li><b>Lights changed the camera's clear colour.</b> The 2D light was laid over the whole frame, so the clear colour was lit with what was drawn on it: a sky of <span class="tt">#9CCBEA</span> under a sun and an ambient light adding up to 1.65 came out white, and in a scene of lit meshes the clear colour was all the 2D light fell on. <span class="tt">litUpToSortOrder</span> could not stop it. Now lights light what is drawn and never the clear colour, as in Unity and Godot: it shows as set wherever nothing covers it, and through what covers it in part (a soft edge, a translucent sprite) by as much as shows. What is drawn under the light goes into a layer of its own (the frame's size, 3 bytes a pixel, in external memory where there is some, kept while the scene has lights), which is lit and laid over the frame. A first draw that covers the whole view opaquely needs no layer and is drawn and lit as before, and so is a camera that does not clear. With no memory for the layer the log says so once and the clear colour is lit as before. On the GPU the frame's alpha keeps the two apart (<span class="tt">BlitSink::BeginLit</span>, <span class="tt">QuadBlit::BeginLitSinkFrame</span>). With nothing drawn under the light, no 2D light is laid at all. Not yet measured on a board: a lit 2D scene with no full-screen background pays a pass over what it draws to lay the layer.</li>
@@ -325,58 +337,9 @@ Fixed</h2>
 <li>A copy the platform left running into a strip (<span class="tt">RegisterRectCopy</span>) is finished before the strip is sent.</li>
 <li>Redrawing only what changed: an object switched on or off redrew every object drawn after it, all over the screen, because each one's place in the draw order had moved by one. A renderer's place in the order no longer counts as a change by itself; one that drew before another last frame and after it now is drawn again whole, and objects that come or go redraw their own area, as before (<span class="tt">RedrawChanges.AnObjectSwitchedOnOrOffRedrawsOnlyItsArea</span>: 144 pixels sent where 592 were; <span class="tt">ABlockMovedInTheDrawOrderIsRedrawn</span>).</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-0.40.0</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-Added</h2>
-<ul>
-<li><b>Pixel Grid on the camera: what Pixel Perfect snaps to.</b> <span class="tt">Screen</span>, the default, keeps the camera and everything drawn on whole screen pixels. On a screen that shows the art larger the camera then moves a screen pixel at a time: a 2:1 isometric walk at 2x moves the map 2 pixels across and 1 down every frame, where it moved 2 down every other frame. <span class="tt">Art</span> is the grid Pixel Perfect had: the art's own pixels, so nothing sits between two of them. At 1x the two are the same. <span class="tt">FrameCamera::snapStep</span> is 1 for <span class="tt">Screen</span>.</li>
-<li><b>Blits onto ARGB8888 at a whole-number scale take a fast path.</b> Every fast path was for RGB565 screens, so on an ARGB8888 one every sprite and tile, even at 1:1, was sampled pixel by pixel by the generic pipeline. A plain blit (no tint, key, dither or flips) at 1x, 2x, 3x and so on now reads each source pixel once and fills the block it covers (<span class="tt">QuadBlit::WholeScaleRows_ARGB8888</span>), with the pipeline's pixels. Nothing to set. On the Anbernic RG40XX H (640x480, a pixel-art farm drawn at 2x) blits went from 12.3 to 6.4 ns a pixel and the game from 35-47 to 60 frames a second.</li>
-<li><b>A renderer can draw many pieces.</b> <span class="tt">RendererComponent::GetPieceCount</span>, <span class="tt">GetPiecePlace</span>, <span class="tt">GetPieceExtents</span>, <span class="tt">RenderPieceContent</span>, <span class="tt">GetPieceVersion</span> and <span class="tt">GetPieceDrawKey</span>: each piece is placed and sorted on its own, as a child object would be, and read from the one component. A renderer with no pieces (the default) draws as before. deki-2d's <span class="tt">SpriteBatchComponent</span> uses it.</li>
-<li><b>Sprites are drawn from runs.</b> A sprite drawn 1:1 and unturned onto RGB565 keeps its box of non-transparent pixels as runs: for each row, how many pixels to pass over, how many to copy and how many to blend, with only those pixels kept (<span class="tt">QuadBlit::PackRuns</span>, <span class="tt">BlitRuns</span>, <span class="tt">PackedPixels</span>). Drawn from the picture, every pixel of an animation frame was read, three bytes each, to find the ones to draw; where pictures are in external memory that reading was most of what a character cost. A sprite mirrored across or down has runs of its own, and a tint or a fade is applied as the runs are drawn, so it can change every frame. Nothing to set: the runs are made the first time a sprite of up to 128x128 pixels is drawn, on targets that have external memory, in 64 KB blocks of it taken as they fill: up to eight, and never the last half megabyte the target has free. A character's frame takes about 1.2 KB. A sprite scaled, turned or dithered, or one there is no room for, is drawn as before, and another scene starts with the store empty. The pixels are the same, checked against the plain blit over random pictures, mirrors, tints, positions and clips, and on a board frame by frame. On a LilyGO T-Deck the "Your
-  first game" farm with 16 villagers walking went from 18.6 to 16.7 ms a frame, the display's 60 fps, as with none; it holds 16.9 ms with each villager on a sheet of its own (256 frames, about 300 KB of runs), and 17 ms with half of them mirrored, a quarter tinted and a quarter faded.- <b>The profiler breaks a frame down by object.</b> While it is on, each renderer, and each render pass on each object, has a row (<span class="tt">RenderProfiler::TakeObjects</span>): its path and type, its share of finding what changed, of making and of drawing its pixels, how many times it was drawn, and why its area was drawn again (new, changed, still on screen while the world scrolled, drawn over a pin). Off, nothing is counted. The <b>Render Profiler</b> window (Tools &gt; Rendering) shows the rows for the Play view, or for a board on a serial port. Render passes name themselves for it (<span class="tt">RenderPass::Name</span>, "Render pass" unless they say otherwise).</li>
-<li><b>Redraw Changes moves the last frame when the camera scrolls.</b> A camera that moved by whole pixels, and sits on whole pixels, used to redraw the whole frame; now the frame's pixels are moved and only the edge it uncovers and what changed besides are drawn. Frames match ones drawn whole. A scene with 2D lights, a frame drawn in strips, a camera between pixels, and a render pass that reports its own changes but not <span class="tt">RenderPass::FollowsScroll</span> still redraw whole frames. <span class="tt">DekiRenderer::ScrolledBy</span> and <span class="tt">RenderContext::scrollable</span>, <span class="tt">scrollX</span> and <span class="tt">scrollY</span> carry it; a custom renderer needs no change. New virtuals on <span class="tt">DekiRenderer</span> and <span class="tt">RenderPass</span>: packages built against the old headers must be rebuilt.</li>
-<li><b>What stays on screen keeps its pixels while the camera scrolls.</b> A renderer drawn the same at the same place on screen, such as a HUD panel under the camera, keeps the pixels of its opaque middle as the frame moves (<span class="tt">DekiRenderer::ScrollPins</span>); only its see-through edge and the band it leaves are drawn again. Anything drawn over it that moved redraws it.</li>
-<li><b>A drawing's area is only what it can write.</b> A sprite, shape or other renderer drawn 1:1 and unturned counts only the box of its non-transparent pixels as changed: an animation frame's empty margin is not redrawn. <span class="tt">QuadBlit::VisibleBounds</span> and <span class="tt">QuadBlit::OpaqueInterior</span> work them out; they are kept, by pixels and revision, in a small table in external memory. Pixels with no <span class="tt">Source::revision</span> are not trimmed.</li>
-<li><b>Changed parts close together are drawn as one.</b> Each part redrawn walks the scene and sets up every render pass again, so parts are merged while a merge adds fewer pixels than that costs (<span class="tt">DirtyRegion::MergeCheaperThan</span>, <span class="tt">DekiRenderSystem::SetPartCostPixels</span>, 4096 by default).</li>
-<li><span class="tt">DeferredClear::colour</span> and <span class="tt">QuadBlit::PendingClearColour</span>: the colour of a clear still pending, whatever it covers, for a render pass about to write every pixel the clear covers in a frame or a redrawn part of one, which then drops the clear (<span class="tt">DeferredClear::pixel</span> stays for whole frames only). <span class="tt">DekiRenderSystem</span> and the lit clear of 2D lights give it.</li>
-<li><span class="tt">QuadBlit::SwapClipState</span> sets the clip stack, the target limit and the clip switch aside, for a pass drawing into a buffer of its own in the middle of a frame.</li>
-<li><b>Finding what changed reuses what it measured.</b> A renderer can give a draw key (<span class="tt">RendererComponent::GetDrawKey</span>): a value from its own fields that changes whenever its content could. While the key, the object's scale and its turn stay the same, what was measured of its content (its size, pixels, area and the signature they make) is reused, and only where it is drawn is worked out again; a renderer with no key is measured in full each frame as before. Kept in a table in external memory. A new virtual on <span class="tt">RendererComponent</span>: packages built against the old headers must be rebuilt. On a LilyGO T-Deck, finding the changes of the "Your first game" farm went from 7.6 to 6.2 ms a frame.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
-Changed</h2>
-<ul>
-<li><span class="tt">minEngine</span> 0.40.0: built against engine 0.40.0. A build of this package from before does not load and is rebuilt.</li>
-<li><b>A frame redrawn in parts costs less with many sprites moving.</b> On a LilyGO T-Deck, the "Your first game" farm with the camera following the farmer and villagers walking about went from 18.1 to 16.6 ms a frame with 4 villagers, 20.6 to 16.7 ms with 8 (both now the display's 60 fps) and 26.3 to 18.6 ms with 16. The pixels are the same: checked on the board, each frame drawn in parts against the same frame drawn whole. What changed:<ul>
-<li>A sprite drawn 1:1 and unturned blits only its box of non-transparent pixels, as only that box already counted as its area. An animation frame's empty margin is no longer read.</li>
-<li>What is known of a source's pixels (its visible box, its opaque interior) is kept in a few places for each source, not one: sources that shared a place pushed each other out every frame, and each time the pixels were walked again.</li>
-<li>Each part passes over the objects outside it from a short list of their areas, made as the frame's plan is built, without reading the plan.</li>
-<li>A renderer's content is kept beside what is reused of it from frame to frame, not copied into the plan for every object every frame.</li>
-<li><span class="tt">DirtyRegion</span> keeps the sum of its areas as rectangles are added, and merging looks again only at the pairs a merge changed. The pairs merged are the same (new tests compare them with comparing every pair again).</li>
-<li>A scrolled frame's rows find the pins they cross only where a pin starts or ends.</li>
-</ul>
-</li>
-<li><span class="tt">DirtyRegion::Add</span> joins a rectangle to one already there when their bounding box is no larger than the two together: a sprite that moved a pixel is one rectangle, not two. Above the merge threshold the set is merged down to a quarter under it, not to it, so the next rectangles are added without merging again.</li>
-<li>Parts are drawn as one when closer than 2048 pixels of extra area (<span class="tt">kPartCostPixels</span>, was 4096): a part costs less than it did.</li>
-<li>Changed parts are rounded out to 4 pixels, not 8 (<span class="tt">kRedrawAlign</span>): fewer pixels are drawn again around a small sprite. A display rounds what it is sent for itself.</li>
-<li>The frame's plan and its lists are in external memory (<span class="tt">ExternalAllocator</span>) where the target has it. They came from the C library, which on a board put them, or the sizes they grew through, in internal RAM.- Redrawn parts cost less. Taking what stays on screen out of what changed allocates nothing (1.85 to 0.2 ms a frame on the T-Deck farm), and a part passes over an object outside it that has nothing else to draw before setting anything up for it.</li>
-<li>Finding what changed no longer allocates every frame. <span class="tt">DirtyRegion::Align</span> folded its rectangles back through a new list each time and threw the old one away, so the region grew its list again from nothing: five allocations a frame on a T-Deck. It keeps both lists now.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md7"></a>
-Breaking</h2>
-<ul>
-<li><b>Positive rotation now draws counter-clockwise.</b> <span class="tt">QuadBlit</span> applied the angle in screen space, where Y runs down, so a sprite turned clockwise while its children, lights, 3D and physics turned counter-clockwise. A rotated sprite now turns the same way as the rest of the engine, and a child stays fixed to a rotated parent. A scene or script that set a rotation by eye needs the sign of that rotation flipped.</li>
-<li><b>A turned sprite no longer moves by a pixel.</b> <span class="tt">QuadBlit</span> read each pixel of a rotated draw at its corner instead of its centre, so a sprite turned by a half turn or a quarter turn landed one pixel right of, or below, where it stands unturned. It now covers the same pixels, as Tiled and other editors draw it. Rotated sprites placed by eye may sit a pixel off.</li>
-<li><b>A scaled sprite reads the source pixel under each drawn pixel's middle.</b> <span class="tt">QuadBlit::BlitScaled</span> read the one under its left or top edge. A sprite drawn at a whole multiple of its size looks the same; one shrunk, or grown by a fraction, shows some different edge pixels: a 6-pixel strip drawn 2 wide now shows its second and fifth pixels, not its first and fourth. Exactly between two pixels it takes the first, so halving still takes every other pixel from the first. This matches turned sprites and Tiled. The cost is the same.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md8"></a>
-Fixed</h2>
-<ul>
-<li>The profiler's kinds of component kept no name for draws whose content was reused, so a board's <span class="tt">DEKI:PROFILE</span> listed them as "?": <span class="tt">AddBlit</span> takes the name too.</li>
-</ul>
 <p>Earlier releases: <a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <hr  />
-<p>Generated from the package's reflection data (engine 0.50.0). Property names are the keys used in scene files. Renames keep an alias (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">compatibility</a>). </p>
+<p>Generated from the package's reflection data (engine 0.50.1). Property names are the keys used in scene files. Renames keep an alias (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">compatibility</a>). </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
