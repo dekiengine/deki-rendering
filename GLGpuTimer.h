@@ -58,6 +58,10 @@ public:
     /// Whether this GPU can time its work. Asked with the context current.
     bool Supported();
 
+    /// On OpenGL ES, the frames the render profiler counts before the first
+    /// one timed (see above).
+    static constexpr uint32_t kSettleFrames = 120;
+
 private:
     struct Query
     {

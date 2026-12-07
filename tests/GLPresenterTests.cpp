@@ -216,6 +216,15 @@ TEST(GLPresenter, TheProfilerSeesTheGpusStages)
         GTEST_SKIP() << "this GPU cannot time its work";
     }
     Profiler::Enable([]() -> uint64_t { return 1; });
+    // On OpenGL ES (Linux's context, as a handheld's) nothing is timed until
+    // the profiler has counted the frames the timer lets settle.
+    if (presenter->Context().IsES())
+    {
+        while (Profiler::FrameNumber() < DekiGL::GpuTimer::kSettleFrames)
+        {
+            Profiler::CountFrame();
+        }
+    }
     std::vector<uint8_t> below = Filled(10, 20, 30, 255);
     for (int frame = 0; frame < 10; ++frame)
     {

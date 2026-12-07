@@ -17,8 +17,6 @@ namespace
 // Queries: results normally come within a few frames, so this many is a
 // dozen frames of stages. When all are out, what comes next goes untimed.
 constexpr int kQueries = 128;
-// On OpenGL ES, the frames before the first timed one (GLGpuTimer.h).
-constexpr uint32_t kSettleFrames = 120;
 // A stage longer than this is no time (Collect).
 constexpr uint64_t kMostNs = 1000000000u;
 // How often the GPU's clock is matched to the CPU's, in microseconds.
@@ -87,7 +85,7 @@ bool GpuTimer::Begin(const char* name)
     {
         return false;  // a timeline alone, where the GPU cannot tell the time
     }
-    if (m_Context.IsES() && DekiRendering::RenderProfiler::FrameNumber() < kSettleFrames)
+    if (m_Context.IsES() && DekiRendering::RenderProfiler::FrameNumber() < GpuTimer::kSettleFrames)
     {
         return false;
     }
