@@ -1019,6 +1019,155 @@ TEST_F(QuadBlitSpanRegressionTest, RotationPath_ARGBTargetMatchesRGB565)
     EXPECT_NEAR((c565 & 0x1F) << 3, c888 & 0xFF, 8);
 }
 
+// A turned sprite whose image asks for Bilinear has soft edges: pixels the
+// edge crosses are part sprite, part what is behind. Point keeps them whole.
+TEST_F(QuadBlitSpanRegressionTest, RotationPath_BilinearSoftensTheEdges)
+{
+    const int s = 16;
+    uint8_t src[s * s * 3];
+    for (int i = 0; i < s * s; i++)
+    {
+        Put565A8(src, i, Pack565(255, 255, 255), 255);
+    }
+    const int w = 32, h = 32;
+    int partial[2] = { 0, 0 };
+    int covered[2] = { 0, 0 };
+    for (int smooth = 0; smooth < 2; smooth++)
+    {
+        QuadBlit::Source source = QuadBlit::MakeSource(src, s, s, QuadBlit::PixelLayout::RGB565A8(), false);
+        source.filter = smooth ? Deki::TextureFilter::Bilinear : Deki::TextureFilter::Point;
+        uint8_t target[w * h * 2] = { 0 };
+        QuadBlit::Blit(source, target, w, h, Deki::ColorFormat::RGB565, 16, 16, 1.0f, 1.0f, 0.5f, 0.5f, 0.5f);
+        for (int y = 0; y < h; y++)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                const int green = (DekiPixel::FromMemory565(Read565(target, w, x, y)) >> 5) & 63;
+                covered[smooth] += green;
+                partial[smooth] += (green > 0 && green < 63) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(DekiPixel::FromMemory565(Read565(target, w, 16, 16)), Pack565(255, 255, 255));
+        EXPECT_EQ(Read565(target, w, 1, 1), 0u);
+    }
+    EXPECT_EQ(partial[0], 0) << "Point draws each pixel whole or not at all";
+    EXPECT_GT(partial[1], 30) << "Bilinear blends the pixels along all four edges";
+    // The same sprite either way: what it covers, counting part pixels as
+    // parts, stays its 256 pixels.
+    EXPECT_NEAR(covered[0] / 63.0, 256.0, 12.0);
+    EXPECT_NEAR(covered[1] / 63.0, 256.0, 6.0);
+}
+
+// Every kind of picture onto every kind of target is softened the same way
+// when it is turned and filtered: the edge's pixels are part picture.
+TEST_F(QuadBlitSpanRegressionTest, RotationPath_BilinearSoftensEveryPictureOnEveryTarget)
+{
+    const int s = 16, w = 32, h = 32;
+    const QuadBlit::PixelLayout layouts[] = { QuadBlit::PixelLayout::RGB565(), QuadBlit::PixelLayout::RGB565A8(),
+                                              QuadBlit::PixelLayout::RGBA8888(), QuadBlit::PixelLayout::RGB888(),
+                                              QuadBlit::PixelLayout::Alpha8() };
+    const Deki::ColorFormat targets[] = { Deki::ColorFormat::RGB565, Deki::ColorFormat::RGB888,
+                                          Deki::ColorFormat::ARGB8888, Deki::ColorFormat::RGB565A8 };
+    const int targetBytes[] = { 2, 3, 4, 3 };
+    for (int l = 0; l < 5; l++)
+    {
+        for (int t = 0; t < 4; t++)
+        {
+            // white and opaque, whatever the layout
+            std::vector<uint8_t> src(s * s * 4, 0xFF);
+            int partial[2] = { 0, 0 };
+            for (int smooth = 0; smooth < 2; smooth++)
+            {
+                QuadBlit::Source source = QuadBlit::MakeSource(src.data(), s, s, layouts[l], false);
+                source.filter = smooth ? Deki::TextureFilter::Bilinear : Deki::TextureFilter::Point;
+                const int bytes = targetBytes[t];
+                std::vector<uint8_t> target(w * h * bytes, 0);
+                // Half see-through as a whole, so the RGB565 pictures leave
+                // their own fast loop too on an RGB565 target only by format.
+                QuadBlit::Blit(source, target.data(), w, h, targets[t], 16, 16, 1.0f, 1.0f, 0.5f, 0.5f, 0.5f);
+                std::vector<uint8_t> centre(target.begin() + (16 * w + 16) * bytes,
+                                            target.begin() + (16 * w + 16) * bytes + bytes);
+                const std::vector<uint8_t> clear(bytes, 0);
+                EXPECT_NE(centre, clear) << "layout " << l << " target " << t;
+                for (int i = 0; i < w * h; i++)
+                {
+                    const std::vector<uint8_t> px(target.begin() + i * bytes, target.begin() + i * bytes + bytes);
+                    partial[smooth] += (px != clear && px != centre) ? 1 : 0;
+                }
+            }
+            EXPECT_EQ(partial[0], 0) << "layout " << l << " target " << t;
+            EXPECT_GT(partial[1], 30) << "layout " << l << " target " << t;
+        }
+    }
+}
+
+// A filtered, turned picture with a key colour: the key's pixels are clear,
+// and none of the key's colour is mixed into the edge beside them. Flipped
+// and stretched pictures are softened too.
+TEST_F(QuadBlitSpanRegressionTest, RotationPath_BilinearWithAKeyFlipsAndAStretch)
+{
+    const int s = 16, w = 32, h = 32;
+    // Left half the key (pure red), right half white.
+    std::vector<uint8_t> src(s * s * 3);
+    for (int i = 0; i < s * s; i++)
+    {
+        const bool key = (i % s) < s / 2;
+        src[i * 3] = 255;
+        src[i * 3 + 1] = key ? 0 : 255;
+        src[i * 3 + 2] = key ? 0 : 255;
+    }
+    for (int flip = 0; flip < 2; flip++)
+    {
+        QuadBlit::Source source = QuadBlit::MakeSource(src.data(), s, s, QuadBlit::PixelLayout::RGB888(), false);
+        source.filter = Deki::TextureFilter::Bilinear;
+        source.hasChromaKey = true;
+        source.keyR = 255;
+        source.keyG = 0;
+        source.keyB = 0;
+        source.flipH = flip != 0;
+        std::vector<uint8_t> target(w * h * 4, 0);
+        QuadBlit::Blit(source, target.data(), w, h, Deki::ColorFormat::ARGB8888, 16, 16, 1.0f, 1.0f, 0.3f, 0.5f, 0.5f);
+        int drawn = 0, soft = 0, leftHalf = 0;
+        for (int i = 0; i < w * h; i++)
+        {
+            const uint32_t v = reinterpret_cast<const uint32_t*>(target.data())[i];
+            const uint32_t a = v >> 24, r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+            if (a == 0)
+            {
+                continue;
+            }
+            drawn++;
+            // over black: less than white where it is part picture
+            soft += g < 255 ? 1 : 0;
+            leftHalf += (i % w) < 16 ? 1 : 0;
+            EXPECT_EQ(r, g) << "no red from the key, flip " << flip << " at " << i;
+            EXPECT_EQ(g, b) << "flip " << flip << " at " << i;
+        }
+        EXPECT_NEAR(drawn, s * s / 2, 40) << "the white half only, flip " << flip;
+        EXPECT_GT(soft, 20) << "flip " << flip;
+        // The white half is on the right, or on the left once flipped.
+        EXPECT_EQ(leftHalf > drawn / 2, flip != 0) << "flip " << flip;
+    }
+
+    // One white column stretched to 16 wide.
+    std::vector<uint8_t> column(s * 3, 0xFF);
+    QuadBlit::Source strip = QuadBlit::MakeSource(column.data(), 1, s, QuadBlit::PixelLayout::RGB888(), false);
+    strip.filter = Deki::TextureFilter::Bilinear;
+    strip.stretchWidth = s;
+    std::vector<uint8_t> target(w * h * 4, 0);
+    QuadBlit::Blit(strip, target.data(), w, h, Deki::ColorFormat::ARGB8888, 16, 16, 1.0f, 1.0f, 0.5f, 0.5f, 0.5f);
+    int covered = 0, soft = 0;
+    for (int i = 0; i < w * h; i++)
+    {
+        // green, over black
+        const uint32_t a = (reinterpret_cast<const uint32_t*>(target.data())[i] >> 8) & 0xFF;
+        covered += a;
+        soft += (a > 0 && a < 255) ? 1 : 0;
+    }
+    EXPECT_NEAR(covered / 255.0, 256.0, 8.0) << "as wide as it is stretched";
+    EXPECT_GT(soft, 30);
+}
+
 // ============================================================================
 // The 1:1 tinted/blended RGB565 row loop against the pipeline's arithmetic
 // ============================================================================
@@ -1263,6 +1412,110 @@ TEST(QuadBlitTintRows, RepeatedBlendsMatchThePipelinesArithmetic)
         for (int i = 0; i < kW * kH; ++i)
         {
             ASSERT_EQ(target[i], expected[i]) << "pixel " << i << " alpha tint " << int(tintA);
+        }
+    }
+}
+
+// A blit big enough to blend through tables (a light fading in over a room):
+// every pixel the pipeline's, from a source with alpha, an opaque one and one
+// kept as runs; then a small blit at the same tint and alpha, which uses the
+// tables already made, and one at another alpha, which does not.
+TEST(QuadBlitTintRows, BigAlphaTintedBlitsMatchThePipelinesArithmetic)
+{
+    // over four thousand pixels, odd width
+    constexpr int kW = 97, kH = 61;
+    uint32_t seed = 777;
+    auto next = [&seed]()
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return seed >> 8;
+    };
+    std::vector<uint8_t> src(kW * kH * 3);
+    std::vector<uint8_t> opaque(kW * kH * 2);
+    std::vector<uint16_t> background(kW * kH);
+    for (int i = 0; i < kW * kH; ++i)
+    {
+        const uint16_t v = static_cast<uint16_t>(next());
+        const uint32_t pick = next() % 4;
+        DekiPixel::Store565(src.data() + i * 3, v);
+        src[i * 3 + 2] = pick == 0 ? 0 : pick == 3 ? static_cast<uint8_t>(next()) : 255;
+        DekiPixel::Store565(opaque.data() + i * 2, v);
+        // as stored
+        background[i] = static_cast<uint16_t>(next());
+    }
+    std::vector<uint8_t> runs(kW * kH * 4 + kH * 2 + 4096);
+    runs.resize(QuadBlit::PackRuns(src.data(), kW, kH, kW * 3, false, false, runs.data(), runs.size()));
+    ASSERT_FALSE(runs.empty());
+
+    const uint8_t tints[][4] = { { 255, 255, 255, 128 }, { 244, 114, 182, 42 }, { 200, 30, 255, 1 },
+                                 { 58, 91, 160, 254 } };
+    for (const auto& t : tints)
+    {
+        for (int kind = 0; kind < 3; ++kind)
+        {
+            // The whole picture, then a 9 x 7 corner of it at the same tint,
+            // then that corner at another alpha.
+            const int sizes[][3] = { { kW, kH, t[3] }, { 9, 7, t[3] }, { 9, 7, t[3] / 2 + 1 } };
+            for (const auto& size : sizes)
+            {
+                const int w = size[0], h = size[1];
+                const uint8_t tintA = static_cast<uint8_t>(size[2]);
+                std::vector<uint16_t> target(background);
+                std::vector<uint16_t> expected(background);
+                for (int y = 0; y < h; ++y)
+                {
+                    for (int x = 0; x < w; ++x)
+                    {
+                        const int i = y * kW + x;
+                        const uint16_t v = DekiPixel::Load565(src.data() + i * 3);
+                        const uint8_t a = kind == 1 ? 255 : src[i * 3 + 2];
+                        expected[i] = DekiPixel::ToMemory565(
+                            RefComposite(v, a, DekiPixel::FromMemory565(target[i]), t[0], t[1], t[2], tintA));
+                    }
+                }
+                uint8_t* out = reinterpret_cast<uint8_t*>(target.data());
+                if (kind == 0)
+                {
+                    QuadBlit::Source source =
+                        QuadBlit::MakeSource(src.data(), w, h, QuadBlit::PixelLayout::RGB565A8());
+                    source.stride = kW * 3;
+                    QuadBlit::BlitScaled(source, out, kW, kH, Deki::ColorFormat::RGB565, 0, 0, w, h, t[0], t[1], t[2],
+                                         tintA);
+                }
+                else if (kind == 1)
+                {
+                    QuadBlit::Source source =
+                        QuadBlit::MakeSource(opaque.data(), w, h, QuadBlit::PixelLayout::RGB565());
+                    source.stride = kW * 2;
+                    QuadBlit::BlitScaled(source, out, kW, kH, Deki::ColorFormat::RGB565, 0, 0, w, h, t[0], t[1], t[2],
+                                         tintA);
+                }
+                else
+                {
+                    // Runs are of the whole picture: clipped to the corner.
+                    QuadBlit::PushClipRect(0, 0, w, h);
+                    QuadBlit::BlitRuns(runs.data(), kW, kH, out, kW, kH, 0, 0, t[0], t[1], t[2], tintA);
+                    QuadBlit::PopClipRect();
+                    if (w < kW)
+                    {
+                        for (int y = 0; y < h; ++y)
+                        {
+                            for (int x = 0; x < w; ++x)
+                            {
+                                const int i = y * kW + x;
+                                ASSERT_EQ(target[i], expected[i]) << "runs pixel " << i << " alpha " << int(tintA);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                for (int i = 0; i < kW * kH; ++i)
+                {
+                    ASSERT_EQ(target[i], expected[i]) << "kind " << kind << " size " << w << "x" << h << " pixel " << i
+                                                      << " tint " << int(t[0]) << "," << int(t[1]) << ","
+                                                      << int(t[2]) << "," << int(tintA);
+                }
+            }
         }
     }
 }

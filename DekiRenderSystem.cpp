@@ -464,7 +464,11 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
     const bool capture = TakeCaptureRequest();
     if (m_BandRows > 0)
     {
-        if (m_Renderer->DrawsInStrips(currentScene))
+        // The frame the Frame Debugger asked for is drawn whole, below, in a
+        // frame of our own, as if strips could not draw it: each step's
+        // picture is the whole frame.
+        const bool debugging = FrameDebug::Requested();
+        if (m_Renderer->DrawsInStrips(currentScene) && !debugging)
         {
             if (m_WholeFrames)
             {
@@ -489,9 +493,16 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
                 m_PresentCount = 0;
                 return;
             }
-            DEKI_LOG_WARNING("[Rendering] the renderer or one of its render passes cannot draw in strips: drawing "
-                             "whole frames in %s memory while it cannot",
-                             Deki::Memory::IsExternalAvailable() ? "external" : "internal");
+            if (debugging)
+            {
+                DEKI_LOG_INTERNAL("[Rendering] drawing the frame the Frame Debugger asked for whole");
+            }
+            else
+            {
+                DEKI_LOG_WARNING("[Rendering] the renderer or one of its render passes cannot draw in strips: "
+                                 "drawing whole frames in %s memory while it cannot",
+                                 Deki::Memory::IsExternalAvailable() ? "external" : "internal");
+            }
             m_WholeFrames = true;
             m_RenderBuffer = whole;
             m_OwnsBuffer = false;
@@ -934,6 +945,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
         m_ContentFrame = 1;  // 0 means "not in strips"
     }
     RenderProfiler::CountFrame();
+    const uint64_t bandsStart = RenderProfiler::IsEnabled() ? RenderProfiler::Now() : 0;
     QuadBlit::NextFrame();
 
     const Deki::Color clear = camera->clearColor;
@@ -1114,7 +1126,18 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
 
     if (scan && !firstSent)
     {
+        // The frame handed over: what no strip brought is copied in from the
+        // frame shown, and the display may wait for a buffer.
+        const uint64_t finishStart = RenderProfiler::IsEnabled() ? RenderProfiler::Now() : 0;
         scan->EndStrips();
+        if (RenderProfiler::IsEnabled())
+        {
+            RenderProfiler::AddContent(RenderProfiler::kFinish, RenderProfiler::Now() - finishStart, "Finish frame");
+        }
+    }
+    if (RenderProfiler::IsEnabled())
+    {
+        RenderProfiler::Count("Drawing a frame, microseconds", RenderProfiler::Now() - bandsStart);
     }
     m_ForceFull = false;
 
@@ -1203,7 +1226,7 @@ bool DekiRenderSystem::SetBandRows(int32_t rows)
     FreeBand();
     m_BandWarned = false;
     m_BandAsked = rows;
-    const IScanOrderedDisplay* scan = CurrentScanDisplay();
+    IScanOrderedDisplay* scan = CurrentScanDisplay();
     const ScanOrder order = scan ? scan->GetScanOrder() : ScanOrder::RowsDown;
     m_BandColumns = IsColumns(order);
     m_BandReverse = IsReversed(order);
@@ -1242,9 +1265,15 @@ bool DekiRenderSystem::SetBandRows(int32_t rows)
         m_BandRows = 0;
         return true;
     }
-    // A display that lends strip buffers draws them in its own memory; ours
-    // is made only if it stops.
-    if (!(scan && scan->LendsStripBuffers()) && !AllocateBand())
+    // A display that lends strip buffers draws them in its own memory, taken
+    // now; ours is made only if it stops.
+    if (scan && scan->LendsStripBuffers())
+    {
+        const size_t along = static_cast<size_t>(m_BandColumns ? m_ScreenHeight : m_ScreenWidth);
+        scan->ReserveStripBuffers(along * static_cast<size_t>(m_BandRows) *
+                                  static_cast<size_t>(GetBytesPerPixel(m_ColorFormat)));
+    }
+    else if (!AllocateBand())
     {
         m_BandRows = 0;
         return false;

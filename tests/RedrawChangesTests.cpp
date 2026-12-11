@@ -52,6 +52,8 @@ public:
     Square() { SetTypeInfo(&kTypeInfo); }
 
     bool knowsVersion = true;
+    // says what its drawing depends on (GetDrawKey)
+    bool keyed = false;
     uint8_t alpha = 255;  // the tint's alpha
 
     void SetColour(uint16_t c)
@@ -120,6 +122,12 @@ public:
     {
         outVersion = m_Version;
         return knowsVersion;
+    }
+
+    bool GetDrawKey(uint64_t& outKey) const override
+    {
+        outKey = (static_cast<uint64_t>(alpha) << 32) | m_Version;
+        return keyed;
     }
 
 private:
@@ -405,6 +413,66 @@ TEST(RedrawChanges, MovesMatchWholeFramesAndSendLittle)
         f.Frame();
         EXPECT_EQ(f.Frame(), 0) << Name(mode) << ": nothing moved";
         EXPECT_TRUE(f.Shows()) << Name(mode);
+    }
+}
+
+// Squares that say what their drawing depends on are measured whole only
+// when that, or where they are, changes; the rest of the time what the last
+// measure found is noted again. Every frame still matches a whole frame:
+// opaque ones standing still keep hiding what lies under them, one moved or
+// recoloured is redrawn, and one that stayed put is not.
+TEST(RedrawChanges, KeyedRenderersStandingStillMatchWholeFrames)
+{
+    for (Mode mode : kModes)
+    {
+        Fixture f(mode);
+        Square* under = f.Add("under", 0.0f, 0.0f, 0x001F);
+        Square* cover = f.Add("cover", 0.1f, 0.05f, 0x07E0, 3);
+        Square* glass = f.Add("glass", -0.9f, 0.3f, 0xFFE0, 5);
+        Square* mover = f.Add("mover", 1.2f, -0.6f, 0xF800, 7);
+        glass->alpha = 120;
+        for (Square* s : { under, cover, glass, mover })
+        {
+            s->keyed = true;
+        }
+        f.Frame();
+        f.Frame();
+        f.Frame();
+        EXPECT_TRUE(f.Shows()) << Name(mode);
+        EXPECT_EQ(f.Frame(), 0) << Name(mode) << ": nothing changed";
+
+        // One moves: only it is sent, and every frame matches.
+        for (int i = 1; i < 6; ++i)
+        {
+            mover->GetOwner()->SetX(1.2f - 0.3f * i);
+            const int64_t sent = f.Frame();
+            EXPECT_TRUE(f.Shows()) << Name(mode) << ", frame " << i;
+            EXPECT_GT(sent, 0) << Name(mode) << ", frame " << i;
+            EXPECT_LT(sent, kW * kH / 2) << Name(mode) << ", frame " << i;
+        }
+        f.Frame();
+
+        // The one in front recoloured, then made see-through: the one under
+        // it shows through, though it did not change.
+        cover->SetColour(0xF81F);
+        EXPECT_GT(f.Frame(), 0) << Name(mode);
+        EXPECT_TRUE(f.Shows()) << Name(mode);
+        cover->alpha = 100;
+        EXPECT_GT(f.Frame(), 0) << Name(mode);
+        EXPECT_TRUE(f.Shows()) << Name(mode);
+        f.Frame();
+        EXPECT_EQ(f.Frame(), 0) << Name(mode) << ": still again";
+
+        // Switched off and on again, it is noted where it was.
+        cover->GetOwner()->SetActive(false);
+        EXPECT_GT(f.Frame(), 0) << Name(mode);
+        EXPECT_TRUE(f.Shows()) << Name(mode);
+        cover->GetOwner()->SetActive(true);
+        EXPECT_GT(f.Frame(), 0) << Name(mode);
+        EXPECT_TRUE(f.Shows()) << Name(mode);
+        f.Frame();
+        EXPECT_TRUE(f.Shows()) << Name(mode);
+        EXPECT_EQ(f.Frame(), 0) << Name(mode);
     }
 }
 
@@ -1123,4 +1191,155 @@ TEST(RedrawChanges, AFrameTakenTravelsAsBytes)
     EXPECT_FALSE(FrameDebug::Unpack(bytes.data(), bytes.size() / 2, back));
     bytes[0] ^= 0xFF;
     EXPECT_FALSE(FrameDebug::Unpack(bytes.data(), bytes.size(), back));
+}
+
+// A board that cannot keep a frame taken whole, or wait to send it, has it
+// streamed as it is taken (StreamTo): a frame drawn in strips is drawn whole
+// for it, the stream read back is the same frame, the steps' pixels travel
+// compressed, and the strips go on after.
+TEST(RedrawChanges, AFrameDrawnInStripsIsStreamedAsItIsTaken)
+{
+    Fixture f(Mode::RowStrips);
+    f.Add("still", 0.2f, -0.1f, 0x07E0);
+    f.Add("glass", 0.0f, 0.0f, 0xFFE0, 5)->alpha = 120;
+    Square* mover = f.Add("mover", -1.5f, 0.6f, 0xF800, 2);
+    f.Frame();
+
+    struct Received
+    {
+        std::vector<uint8_t> bytes;
+        int pieces = 0;
+        bool ended = false;
+    } received;
+    FrameDebug::StreamTo(
+        [](const uint8_t* bytes, size_t size, bool end, void* user)
+        {
+            auto* r = static_cast<Received*>(user);
+            EXPECT_FALSE(r->ended) << "nothing after the end";
+            r->bytes.insert(r->bytes.end(), bytes, bytes + size);
+            ++r->pieces;
+            r->ended = end;
+        },
+        &received);
+    FrameDebug::Request();
+    f.Frame();
+    FrameDebug::StreamTo(nullptr, nullptr);
+    EXPECT_TRUE(f.Shows()) << "the frame drawn whole is the frame strips draw";
+    EXPECT_TRUE(received.ended);
+    EXPECT_GT(received.pieces, 3) << "sent as it was taken, not at the end";
+    FrameDebug::Capture kept;
+    EXPECT_FALSE(FrameDebug::TakeCapture(kept)) << "nothing kept";
+
+    FrameDebug::Capture capture;
+    ASSERT_TRUE(FrameDebug::UnpackStream(received.bytes.data(), received.bytes.size(), capture));
+    ASSERT_EQ(capture.targets.size(), 1u);
+    EXPECT_EQ(capture.targets[0].name, "Frame");
+    std::vector<std::string> objects;
+    size_t pixels = 0;
+    for (const FrameDebug::Step& s : capture.steps)
+    {
+        if (!s.object.empty() && s.name != "Clear")
+        {
+            objects.push_back(s.object);
+        }
+        EXPECT_GE(s.cpuMs, 0.0f);
+        pixels += s.rgba.size();
+    }
+    const std::vector<std::string> order = { "still", "mover", "glass" };
+    EXPECT_EQ(objects, order);
+    EXPECT_LT(received.bytes.size(), pixels / 4) << "flat squares compress well";
+
+    std::vector<uint8_t> rgba;
+    ASSERT_TRUE(FrameDebug::Replay(capture, "Frame", capture.steps.size() - 1, rgba));
+    int differ = 0;
+    for (int i = 0; i < kW * kH; ++i)
+    {
+        uint8_t r = 0, g = 0, b = 0;
+        DekiPixel::UnpackRGB565(DekiPixel::Load565(&f.display.frame[static_cast<size_t>(i) * 2]), r, g, b);
+        differ += rgba[i * 4] != r || rgba[i * 4 + 1] != g || rgba[i * 4 + 2] != b || rgba[i * 4 + 3] != 255;
+    }
+    EXPECT_EQ(differ, 0);
+
+    // Cut short, or not one, it does not read.
+    EXPECT_FALSE(FrameDebug::UnpackStream(received.bytes.data(), received.bytes.size() - 1, capture));
+    std::vector<uint8_t> wrong = received.bytes;
+    wrong[0] ^= 0xFF;
+    EXPECT_FALSE(FrameDebug::UnpackStream(wrong.data(), wrong.size(), capture));
+
+    // Paused on it until Continue; then strips draw the changes as before.
+    EXPECT_TRUE(Deki::Engine::GetInstance().IsPaused());
+    FrameDebug::Continue();
+    mover->GetOwner()->SetX(0.4f);
+    f.Frame();
+    EXPECT_TRUE(f.Shows());
+    mover->GetOwner()->SetX(-0.3f);
+    f.Frame();
+    EXPECT_TRUE(f.Shows());
+}
+
+// The stream's pixel compression gives back every pixel as it was: runs,
+// colours seen before, small and large steps, alpha that changes, rows of a
+// wider picture; and reads nothing from bytes cut short.
+TEST(RedrawChanges, AFramesPixelsCompressWithoutLoss)
+{
+    constexpr int32_t w = 37, h = 23, stride = 41;
+    std::vector<uint8_t> picture(static_cast<size_t>(stride) * h * 4);
+    uint32_t seed = 12345;
+    auto next = [&seed]() { return seed = seed * 1664525u + 1013904223u; };
+    for (int32_t y = 0; y < h; ++y)
+    {
+        for (int32_t x = 0; x < stride; ++x)
+        {
+            uint8_t* p = &picture[(static_cast<size_t>(y) * stride + x) * 4];
+            const uint32_t kind = (x / 5 + y) % 5;
+            // flat
+            if (kind == 0)
+            {
+                p[0] = 10; p[1] = 200; p[2] = 30; p[3] = 255;
+            }
+            // gradient
+            else if (kind == 1)
+            {
+                p[0] = static_cast<uint8_t>(x * 3); p[1] = static_cast<uint8_t>(y * 7); p[2] = static_cast<uint8_t>(x + y); p[3] = 255;
+            }
+            // noise
+            else if (kind == 2)
+            {
+                const uint32_t v = next();
+                p[0] = static_cast<uint8_t>(v); p[1] = static_cast<uint8_t>(v >> 8); p[2] = static_cast<uint8_t>(v >> 16); p[3] = 255;
+            }
+            // see-through
+            else if (kind == 3)
+            {
+                const uint32_t v = next();
+                p[0] = static_cast<uint8_t>(v); p[1] = 4; p[2] = 9; p[3] = static_cast<uint8_t>(v >> 24);
+            }
+            // a colour from before
+            else
+            {
+                p[0] = (x & 1) ? 10 : 250; p[1] = 200; p[2] = 30; p[3] = 255;
+            }
+        }
+    }
+    std::vector<uint8_t> bytes;
+    FrameDebug::EncodePixels(picture.data(), w, h, stride, bytes);
+    std::vector<uint8_t> back;
+    ASSERT_EQ(FrameDebug::DecodePixels(bytes.data(), bytes.size(), w, h, back), bytes.size());
+    ASSERT_EQ(back.size(), static_cast<size_t>(w) * h * 4);
+    int differ = 0;
+    for (int32_t y = 0; y < h; ++y)
+    {
+        differ += std::memcmp(&back[static_cast<size_t>(y) * w * 4], &picture[static_cast<size_t>(y) * stride * 4],
+                              static_cast<size_t>(w) * 4) != 0;
+    }
+    EXPECT_EQ(differ, 0);
+    EXPECT_EQ(FrameDebug::DecodePixels(bytes.data(), bytes.size() - 1, w, h, back), 0u);
+
+    // A long run of one colour is a few bytes.
+    std::vector<uint8_t> flat(static_cast<size_t>(1000) * 4, 77);
+    bytes.clear();
+    FrameDebug::EncodePixels(flat.data(), 1000, 1, 1000, bytes);
+    EXPECT_LT(bytes.size(), 30u);
+    ASSERT_EQ(FrameDebug::DecodePixels(bytes.data(), bytes.size(), 1000, 1, back), bytes.size());
+    EXPECT_EQ(back, flat);
 }

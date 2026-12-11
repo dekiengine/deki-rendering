@@ -2,7 +2,8 @@
 #ifdef DEKI_EDITOR
 
 // Frame Debugger: one frame taken apart (FrameDebug.h), from the Play view
-// or from a development build running on a device (FrameDebugLink.h). The
+// or from a development build running on a device (FrameDebugLink.h, or a
+// board's serial port: SerialFrame.h). The
 // steps in the order they drew, and the picture each drew into as it was
 // right after the one chosen, with what that step changed outlined; under it,
 // what drew it and what it was told. Taking a frame pauses the game on it
@@ -20,6 +21,7 @@
 #include <deki/Engine.h>
 #include "../FrameDebug.h"
 #include "../FrameDebugLink.h"
+#include "SerialFrame.h"
 #include "imgui.h"
 
 #include <algorithm>
@@ -107,7 +109,11 @@ public:
     {
         FrameDebug::Capture capture;
         bool taken = false;
-        if (m_Remote)
+        if (m_Remote && OnPort())
+        {
+            taken = TakeSerialResult(capture);
+        }
+        else if (m_Remote)
         {
             KeepConnected();
             taken = m_Client.TakeCapture(capture);
@@ -150,11 +156,17 @@ public:
                 m_Device = EditorSettings::GetString(kDeviceSetting, "");
             }
         }
-        const bool reachable = !m_Remote || m_Client.Connected();
-        const bool paused = m_Remote ? m_Client.Paused() : Deki::Engine::GetInstance().IsPaused();
+        const bool onPort = m_Remote && OnPort();
+        const bool reachable = !m_Remote || (onPort ? !m_SerialBusy : m_Client.Connected());
+        const bool paused = !m_Remote ? Deki::Engine::GetInstance().IsPaused()
+                                      : (onPort ? m_SerialPaused.load() : m_Client.Paused());
         if (ui.ToolbarButton(Tr("Take a frame"), reachable && !m_Waiting))
         {
-            if (m_Remote)
+            if (onPort)
+            {
+                StartSerial(true);
+            }
+            else if (m_Remote)
             {
                 m_Client.Send(FrameDebugLink::kTake);
             }
@@ -166,7 +178,11 @@ public:
         }
         if (ui.ToolbarButton(Tr("Continue"), reachable && paused && !m_Waiting))
         {
-            if (m_Remote)
+            if (onPort)
+            {
+                StartSerial(false);
+            }
+            else if (m_Remote)
             {
                 m_Client.Send(FrameDebugLink::kContinue);
             }
@@ -195,7 +211,7 @@ public:
         if (m_Waiting)
         {
             size_t total = 0;
-            const size_t got = m_Remote ? m_Client.Receiving(total) : 0;
+            const size_t got = m_Remote && !onPort ? m_Client.Receiving(total) : 0;
             BusyBar(total > 0 ? static_cast<float>(static_cast<double>(got) / static_cast<double>(total)) : -1.0f);
         }
 
@@ -207,7 +223,23 @@ public:
             SchematicSectionEnd();
         }
 
-        if (m_Waiting && m_Remote)
+        if (m_Waiting && onPort)
+        {
+            const size_t got = m_SerialReceived.load();
+            if (got > 0)
+            {
+                char text[200];
+                std::snprintf(text, sizeof(text),
+                              Tr("Receiving the board's frame, step by step as it draws it: %.1f MB so far."),
+                              static_cast<double>(got) / 1048576.0);
+                EmptyStateText(text);
+            }
+            else
+            {
+                EmptyStateText(Tr("Asking the board for a frame."));
+            }
+        }
+        else if (m_Waiting && m_Remote)
         {
             size_t total = 0;
             const size_t got = m_Client.Receiving(total);
@@ -647,12 +679,17 @@ private:
         ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * ui.GetDpiScale());
         char device[128] = {};
         std::snprintf(device, sizeof(device), "%s", m_Device.c_str());
-        ImGui::BeginDisabled(tunnelUp);
-        if (ImGui::InputTextWithHint("##device", "root@192.168.0.10", device, sizeof(device)))
+        ImGui::BeginDisabled(tunnelUp || m_SerialBusy || m_SerialPaused);
+        if (ImGui::InputTextWithHint("##device", "root@192.168.0.10 or COM7", device, sizeof(device)))
         {
             m_Device = device;
         }
         ImGui::EndDisabled();
+        if (OnPort())
+        {
+            DrawPortStatus();
+            return;
+        }
 
         std::string says;
         {
@@ -695,7 +732,131 @@ private:
         {
             Disconnect();
         }
-        ui.Hint(Tr("A development build on the device, reached over SSH like an install."));
+        ui.Hint(Tr("A development build on the device, reached over SSH like an install, or a board's serial "
+                   "port (COM7, /dev/ttyACM0)."));
+    }
+
+    // A board on a serial port: nothing to connect, each frame is asked for.
+    bool OnPort() const { return SerialFrame::IsPort(m_Device); }
+
+    void DrawPortStatus()
+    {
+        auto& ui = EditorUI::Get();
+        std::string said;
+        {
+            std::lock_guard<std::mutex> lock(m_SerialLock);
+            said = m_SerialError;
+        }
+        ui.PropertyRow("Status");
+        ImGui::AlignTextToFramePadding();
+        if (m_SerialBusy)
+        {
+            ImGui::TextColored(Palette::Amber, "%s", Tr("Talking to the board"));
+        }
+        else if (!said.empty())
+        {
+            ImGui::TextColored(Palette::Red, "%s", said.c_str());
+        }
+        else if (m_SerialPaused)
+        {
+            ImGui::TextColored(Palette::Green, "%s", Tr("The board is paused on a frame"));
+        }
+        else
+        {
+            ImGui::TextColored(Palette::Dim, "%s", Tr("Ready: take a frame"));
+        }
+        ui.PropertyRow("");
+        ui.Hint(Tr("A development build on a board (build_firmware with development). It draws the frame whole, "
+                   "strips or not, and sends it as it draws: the CPU times are the board's own. Close the Serial "
+                   "Monitor first."));
+    }
+
+    /// Takes a frame from the board on the port, or lets it go on, on a
+    /// thread of its own: a frame takes seconds to come.
+    void StartSerial(bool take)
+    {
+        if (m_SerialBusy)
+        {
+            return;
+        }
+        if (m_Serial.joinable())
+        {
+            m_Serial.join();
+        }
+        EditorSettings::SetString(kDeviceSetting, m_Device);
+        m_SerialBusy = true;
+        m_SerialReceived = 0;
+        {
+            std::lock_guard<std::mutex> lock(m_SerialLock);
+            m_SerialError.clear();
+        }
+        const std::string port = m_Device;
+        m_Serial = std::thread(
+            [this, port, take]
+            {
+                FrameDebug::Capture capture;
+                std::string error;
+                bool ok = false;
+                if (take)
+                {
+                    ok = SerialFrame::Take(port, SerialFrame::kFastBaud, 300000, capture, error, &m_SerialReceived);
+                }
+                else
+                {
+                    ok = SerialFrame::Continue(port, error);
+                }
+                std::lock_guard<std::mutex> lock(m_SerialLock);
+                m_SerialError = ok ? std::string() : error;
+                if (take && ok)
+                {
+                    m_SerialCapture = std::move(capture);
+                    m_SerialHasCapture = true;
+                }
+                m_SerialPaused = take ? (ok || m_SerialPaused) : (!ok && m_SerialPaused);
+                m_SerialDone = true;
+                m_SerialBusy = false;
+            });
+        if (take)
+        {
+            m_Waiting = true;
+        }
+    }
+
+    /// The frame the serial thread took, once; ends the wait when it is done.
+    bool TakeSerialResult(FrameDebug::Capture& out)
+    {
+        std::lock_guard<std::mutex> lock(m_SerialLock);
+        if (!m_SerialDone)
+        {
+            return false;
+        }
+        m_SerialDone = false;
+        m_Waiting = false;
+        if (!m_SerialHasCapture)
+        {
+            return false;
+        }
+        m_SerialHasCapture = false;
+        out = std::move(m_SerialCapture);
+        m_SerialCapture = FrameDebug::Capture{};
+        return true;
+    }
+
+    void FinishSerial()
+    {
+        if (m_Serial.joinable())
+        {
+            m_Serial.join();
+        }
+        // A board left paused would wait for an editor that has gone.
+        if (m_SerialPaused && OnPort())
+        {
+            std::string ignored;
+            SerialFrame::Continue(m_Device, ignored);
+        }
+        m_SerialPaused = false;
+        m_SerialDone = false;
+        m_SerialHasCapture = false;
     }
 
     /// Opens the SSH tunnel to the device's link; OnUpdate connects through it.
@@ -746,6 +907,7 @@ private:
 
     void Disconnect()
     {
+        FinishSerial();
         if (m_Client.Connected())
         {
             // A game left paused would wait for an editor that has gone.
@@ -816,6 +978,17 @@ private:
     std::mutex m_TunnelLock;
     std::string m_TunnelSays;  // ssh's last line, to say why it ended
     std::chrono::steady_clock::time_point m_NextTry;
+    // Frames from a board's serial port (SerialFrame.h), on a thread of their
+    // own. m_SerialLock guards the error and the capture.
+    std::thread m_Serial;
+    std::atomic<bool> m_SerialBusy{ false };
+    std::atomic<bool> m_SerialPaused{ false };
+    std::atomic<size_t> m_SerialReceived{ 0 };
+    std::mutex m_SerialLock;
+    std::string m_SerialError;
+    FrameDebug::Capture m_SerialCapture;
+    bool m_SerialHasCapture = false;
+    bool m_SerialDone = false;
     std::string m_Filter;
     std::string m_Target;
     std::vector<uint8_t> m_Pixels;

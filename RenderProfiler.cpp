@@ -16,11 +16,166 @@ namespace RenderProfiler
 namespace
 {
 Clock s_Clock = nullptr;
-std::map<uint32_t, Entry> s_Entries;
-std::map<uint32_t, PathEntry> s_Paths;
+// What the frame being drawn has cost so far (s_Frame...), and the frames
+// kept before it together. A frame's are added to the totals when it ends,
+// if it is one to keep.
+using ObjectKey = std::pair<const void*, const void*>;
+std::map<uint32_t, Entry> s_Entries, s_FrameEntries;
+std::map<uint32_t, PathEntry> s_Paths, s_FramePaths;
 // Keyed by the component (or pass) and its object: a pass draws many.
-std::map<std::pair<const void*, const void*>, ObjectEntry> s_Objects;
+std::map<ObjectKey, ObjectEntry> s_Objects, s_FrameObjects;
+// By name: the same words from two places are one counter.
+std::map<std::string, CounterEntry> s_Counters, s_FrameCounters;
 uint32_t s_Frames = 0;
+uint64_t s_SlowerThanUs = 0;
+// the frame being drawn began at a CountFrame
+bool s_FrameTimed = false;
+uint64_t s_FrameStartUs = 0;
+FrameTimes s_Times;
+constexpr size_t kSlowFrames = 5;
+constexpr size_t kSlowParts = 3;
+// slowest first
+std::vector<SlowFrame> s_Slow;
+uint64_t s_SlowSinceUs = 0;
+
+uint64_t TotalOf(const ObjectEntry& e)
+{
+    return e.measureUs + e.contentUs + e.blitUs;
+}
+
+bool Drawn(const ObjectEntry& e)
+{
+    if (TotalOf(e) > 0 || e.pixels > 0 || e.draws > 0)
+    {
+        return true;
+    }
+    for (uint32_t r : e.redraws)
+    {
+        if (r > 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The frame just ended among the slowest kept, with its dearest objects,
+// when it is one of them.
+void NoteSlowFrame(uint64_t us, uint64_t now)
+{
+    if (s_Slow.size() >= kSlowFrames && us <= s_Slow.back().us)
+    {
+        return;
+    }
+    SlowFrame frame;
+    frame.us = us;
+    frame.atUs = now - s_SlowSinceUs;
+    std::vector<const ObjectEntry*> dearest;
+    for (const auto& [key, entry] : s_FrameObjects)
+    {
+        if (TotalOf(entry) > 0)
+        {
+            dearest.push_back(&entry);
+        }
+    }
+    const size_t parts = std::min(dearest.size(), kSlowParts);
+    std::partial_sort(dearest.begin(), dearest.begin() + parts, dearest.end(),
+                      [](const ObjectEntry* a, const ObjectEntry* b) { return TotalOf(*a) > TotalOf(*b); });
+    for (size_t i = 0; i < parts; ++i)
+    {
+        frame.parts.push_back({ dearest[i]->path, dearest[i]->type, TotalOf(*dearest[i]) });
+    }
+    const auto at = std::find_if(s_Slow.begin(), s_Slow.end(), [us](const SlowFrame& f) { return f.us < us; });
+    s_Slow.insert(at, std::move(frame));
+    if (s_Slow.size() > kSlowFrames)
+    {
+        s_Slow.pop_back();
+    }
+}
+
+// The frame's numbers into the totals.
+void KeepFrame()
+{
+    for (const auto& [id, f] : s_FrameEntries)
+    {
+        Entry& e = s_Entries[id];
+        e.typeId = f.typeId;
+        if (f.name)
+        {
+            e.name = f.name;
+        }
+        e.contentUs += f.contentUs;
+        e.blitUs += f.blitUs;
+        e.draws += f.draws;
+        e.pixels += f.pixels;
+    }
+    for (const auto& [id, f] : s_FramePaths)
+    {
+        PathEntry& e = s_Paths[id];
+        e.name = f.name;
+        e.blits += f.blits;
+        e.pixels += f.pixels;
+        e.us += f.us;
+    }
+    for (const auto& [key, f] : s_FrameObjects)
+    {
+        if (!Drawn(f))
+        {
+            continue;
+        }
+        ObjectEntry& e = s_Objects[key];
+        if (!e.type)
+        {
+            e.type = f.type;
+            e.path = f.path;
+        }
+        e.order = f.order;
+        e.measureUs += f.measureUs;
+        e.contentUs += f.contentUs;
+        e.blitUs += f.blitUs;
+        e.pixels += f.pixels;
+        e.draws += f.draws;
+        for (int i = 0; i < kRedrawReasons; ++i)
+        {
+            e.redraws[i] += f.redraws[i];
+        }
+    }
+    for (const auto& [name, f] : s_FrameCounters)
+    {
+        s_Counters[name].count += f.count;
+    }
+}
+
+// Ready for the next frame. An object's row stays, emptied: its path is
+// made once, not every frame it is drawn in.
+void EmptyFrame()
+{
+    s_FrameEntries.clear();
+    s_FramePaths.clear();
+    s_FrameCounters.clear();
+    for (auto& [key, e] : s_FrameObjects)
+    {
+        e.measureUs = e.contentUs = e.blitUs = e.pixels = 0;
+        e.draws = 0;
+        for (uint32_t& r : e.redraws)
+        {
+            r = 0;
+        }
+    }
+}
+
+// Where every frame is kept, what the frame being drawn has cost so far is
+// in what is taken, as it was before frames were gathered one at a time: a
+// frame is counted as it begins. Where only slow frames are, a frame is in
+// only once it has ended and is known to be one.
+void KeepFrameSoFar()
+{
+    if (s_SlowerThanUs == 0)
+    {
+        KeepFrame();
+        EmptyFrame();
+    }
+}
 uint32_t s_FrameNumber = 0;
 std::map<std::string, uint64_t> s_Gpu;
 uint32_t s_GpuFrames = 0;
@@ -41,7 +196,7 @@ std::string PathOf(const Deki::Object* object)
 ObjectEntry& RowOf(const RendererComponent* renderer)
 {
     const Deki::Object* owner = renderer->GetOwner();
-    ObjectEntry& e = s_Objects[{ renderer, owner }];
+    ObjectEntry& e = s_FrameObjects[{ renderer, owner }];
     if (!e.type)
     {
         const Deki::ComponentTypeInfo* info = renderer->GetTypeInfo();
@@ -59,7 +214,16 @@ void Enable(Clock clock)
     s_Entries.clear();
     s_Paths.clear();
     s_Objects.clear();
+    s_Counters.clear();
+    s_FrameEntries.clear();
+    s_FramePaths.clear();
+    s_FrameObjects.clear();
+    s_FrameCounters.clear();
     s_Frames = 0;
+    s_FrameTimed = false;
+    s_Times = FrameTimes{};
+    s_Slow.clear();
+    s_SlowSinceUs = clock ? clock() : 0;
     s_FrameNumber = 0;
     s_Gpu.clear();
     s_GpuFrames = 0;
@@ -78,7 +242,7 @@ uint64_t Now()
 
 void AddContent(uint32_t typeId, uint64_t us, const char* name)
 {
-    Entry& e = s_Entries[typeId];
+    Entry& e = s_FrameEntries[typeId];
     e.typeId = typeId;
     if (name)
     {
@@ -90,7 +254,7 @@ void AddContent(uint32_t typeId, uint64_t us, const char* name)
 
 void AddBlit(uint32_t typeId, uint64_t us, uint64_t pixels, const char* name)
 {
-    Entry& e = s_Entries[typeId];
+    Entry& e = s_FrameEntries[typeId];
     e.typeId = typeId;
     if (name)
     {
@@ -102,11 +266,87 @@ void AddBlit(uint32_t typeId, uint64_t us, uint64_t pixels, const char* name)
 
 void CountFrame()
 {
-    if (s_Clock)
+    if (!s_Clock)
     {
-        ++s_Frames;
-        ++s_FrameNumber;
+        return;
     }
+    const uint64_t now = s_Clock();
+    // The first frame began before anyone was timing: how long it took is
+    // not known, so it is kept only when every frame is.
+    bool keep = s_SlowerThanUs == 0;
+    uint64_t us = 0;
+    if (s_FrameTimed)
+    {
+        us = now - s_FrameStartUs;
+        ++s_Times.frames;
+        s_Times.totalUs += us;
+        s_Times.worstUs = std::max(s_Times.worstUs, us);
+        keep = us >= s_SlowerThanUs;
+    }
+    if (keep)
+    {
+        if (s_FrameTimed)
+        {
+            NoteSlowFrame(us, now);
+        }
+        KeepFrame();
+    }
+    EmptyFrame();
+    if (s_SlowerThanUs == 0 || (keep && s_FrameTimed))
+    {
+        // every frame as it begins, or a slow one once it has ended
+        ++s_Frames;
+    }
+    s_FrameTimed = true;
+    s_FrameStartUs = now;
+    ++s_FrameNumber;
+}
+
+void OnlyFramesSlowerThan(uint64_t us)
+{
+    s_SlowerThanUs = us;
+}
+
+FrameTimes TakeFrameTimes()
+{
+    FrameTimes out = s_Times;
+    out.slowerThanUs = s_SlowerThanUs;
+    s_Times = FrameTimes{};
+    // The frame being drawn is not timed: whoever takes these may hold it
+    // up (a board sending its report down a serial line), and that is not
+    // the game being slow.
+    s_FrameTimed = false;
+    return out;
+}
+
+std::vector<SlowFrame> TakeSlowFrames()
+{
+    std::vector<SlowFrame> out;
+    out.swap(s_Slow);
+    s_SlowSinceUs = s_Clock ? s_Clock() : 0;
+    return out;
+}
+
+void Count(const char* name, uint64_t amount)
+{
+    if (!s_Clock || !name)
+    {
+        return;
+    }
+    s_FrameCounters[name].count += amount;
+}
+
+std::vector<CounterEntry> TakeCounters()
+{
+    KeepFrameSoFar();
+    std::vector<CounterEntry> out;
+    out.reserve(s_Counters.size());
+    for (const auto& [name, entry] : s_Counters)
+    {
+        out.push_back({ name, entry.count });
+    }
+    s_Counters.clear();
+    return out;
 }
 
 uint32_t FrameNumber()
@@ -116,6 +356,7 @@ uint32_t FrameNumber()
 
 std::vector<Entry> Take(uint32_t& frames)
 {
+    KeepFrameSoFar();
     std::vector<Entry> out;
     out.reserve(s_Entries.size());
     for (const auto& [id, entry] : s_Entries)
@@ -132,7 +373,7 @@ std::vector<Entry> Take(uint32_t& frames)
 
 void AddPath(uint32_t path, const char* name, uint64_t us, uint64_t pixels, uint32_t blits)
 {
-    PathEntry& e = s_Paths[path];
+    PathEntry& e = s_FramePaths[path];
     e.name = name;
     e.blits += blits;
     e.pixels += pixels;
@@ -141,6 +382,7 @@ void AddPath(uint32_t path, const char* name, uint64_t us, uint64_t pixels, uint
 
 std::vector<PathEntry> TakePaths()
 {
+    KeepFrameSoFar();
     std::vector<PathEntry> out;
     out.reserve(s_Paths.size());
     for (const auto& [id, entry] : s_Paths)
@@ -190,7 +432,7 @@ void AddObjectPass(const void* pass, const char* passName, const Deki::Object* o
     {
         return;
     }
-    ObjectEntry& e = s_Objects[{ pass, object }];
+    ObjectEntry& e = s_FrameObjects[{ pass, object }];
     if (!e.type)
     {
         e.type = passName ? passName : "Render pass";
@@ -202,6 +444,7 @@ void AddObjectPass(const void* pass, const char* passName, const Deki::Object* o
 
 std::vector<ObjectEntry> TakeObjects()
 {
+    KeepFrameSoFar();
     std::vector<ObjectEntry> out;
     out.reserve(s_Objects.size());
     for (auto& [key, entry] : s_Objects)
@@ -214,6 +457,12 @@ std::vector<ObjectEntry> TakeObjects()
                   return a.measureUs + a.contentUs + a.blitUs > b.measureUs + b.contentUs + b.blitUs;
               });
     s_Objects.clear();
+    // The rows kept for the frame being drawn go with them, so one for an
+    // object since destroyed is not another's that took its place in memory.
+    for (auto it = s_FrameObjects.begin(); it != s_FrameObjects.end();)
+    {
+        it = Drawn(it->second) ? std::next(it) : s_FrameObjects.erase(it);
+    }
     return out;
 }
 

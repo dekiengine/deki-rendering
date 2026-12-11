@@ -195,6 +195,8 @@ private:
         // only for the few a part draws.
         bool contentKnown = false;
         int32_t contentAt = 0;
+        // Its place among the frame's draws, as FindChanges measured them.
+        uint32_t drawIndex = 0;
     };
 
     // A frame drawn strip by strip (RenderContext::contentFrame) is collected
@@ -407,6 +409,24 @@ private:
         float scaleX = 0.0f, scaleY = 0.0f, rotation = 0.0f;
         Fingerprint partial;
         int32_t relLeft = 0, relTop = 0, relRight = 0, relBottom = 0;
+        // What the whole measure found, the last time it ran to the end:
+        // measured again at the same place on screen, under the same clip,
+        // the renderer is found the same (MeasureStill), and none of it is
+        // worked out again. Most of a frame's renderers are.
+        bool still = false;
+        bool stillClipOn = false;
+        // whether it covers the whole view; -1 when that was not asked
+        int8_t stillCovers = -1;
+        bool stillOccludes = false;
+        // where on screen (BuiltinGeometry::screenX, Y)
+        float stillX = 0.0f, stillY = 0.0f;
+        // m_ScrollOriginX, Y then
+        int32_t stillOriginX = 0, stillOriginY = 0;
+        QuadBlit::ClipRect stillClip{};
+        Deki::Rect stillArea{}, stillReach{}, stillCover{};
+        // BuiltinGeometry's
+        int32_t stillAreaLeft = 0, stillAreaTop = 0, stillAreaRight = 0, stillAreaBottom = 0;
+        uint64_t stillSignature = 0, stillScreenSignature = 0;
     };
     ReuseEntry* m_Reuse = nullptr;
     CachedContent* m_ReuseContent = nullptr;
@@ -449,6 +469,26 @@ private:
     // frame: worked out once the walk has found them all.
     std::vector<Deki::Rect> m_StillChanges;
     std::vector<Deki::Rect> m_StillPieces, m_StillNext;  // scratch for taking the pins out of them
+    // Drawn over: the opaque rect of each draw FindChanges measured that
+    // writes the same whole pixels whatever lies under them (opaque, 1:1, no
+    // alpha tint), in draw order, whole view. A part replayed draws nothing
+    // of an earlier draw under a later one (UncoveredPieces): it would only
+    // be drawn over.
+    struct Occluder
+    {
+        Deki::Rect rect;
+        uint32_t drawIndex = 0;
+    };
+    std::vector<Occluder> m_Occluders;
+    // those in the part being drawn, cut to it
+    std::vector<Occluder> m_PartOccluders;
+    // that part, whole view
+    Deki::Rect m_PartRect{};
+    std::vector<Deki::Rect> m_OccPieces, m_OccNext;
+    // What a draw of geometry g writes in the part being drawn that no later
+    // occluder covers, into m_OccPieces in the target's pixels. False when no
+    // later occluder covers any of it, or too many cut it up: drawn whole.
+    bool UncoveredPieces(const BuiltinGeometry& g, const RenderContext& ctx);
     // What a source's pixels say for themselves, unflipped, kept by their
     // address and revision in a small table in external memory (internal RAM
     // is the display's): its opaque interior (QuadBlit::OpaqueInterior) and
@@ -492,6 +532,13 @@ private:
                   const Deki::Rect& reach = Deki::Rect{}, uint64_t screenSignature = 0,
                   const Deki::Rect& pin = Deki::Rect{}, uint32_t drawIndex = 0, DrawRecord* record = nullptr);
     void ForgetRecords();
+    // Measuring a renderer found the same as last time (its draw key, its
+    // content's scale and turn) at the same place on screen, under the same
+    // clip: notes what the last whole measure found (ReuseEntry::still)
+    // instead of working it out again. False, having changed nothing, when
+    // it may not.
+    bool MeasureStill(ReuseEntry& e, DrawRecord& record, BuiltinGeometry& g, const RendererComponent* renderer,
+                      bool clipOn, const QuadBlit::ClipRect& clip);
     Lighting2D m_LightingRecord;  // the light of the last frame FindChanges compared
 };
 

@@ -150,6 +150,27 @@ RectCopyFn GetRectCopy()
     return s_RectCopy;
 }
 
+static RectBlendFn s_RectBlend = nullptr;
+static int32_t s_RectBlendMinPixels = 0;
+static size_t s_BlendCopyBudget = 0;
+namespace
+{
+void ClearBlendCopies();
+}
+
+void RegisterRectBlend(RectBlendFn fn, int32_t minPixels, size_t copyBytes)
+{
+    s_RectBlend = fn;
+    s_RectBlendMinPixels = minPixels;
+    s_BlendCopyBudget = fn ? copyBytes : 0;
+    ClearBlendCopies();
+}
+
+RectBlendFn GetRectBlend()
+{
+    return s_RectBlend;
+}
+
 // Before rows [.., endY) of `buffer` are read or written: the copy running
 // into it has passed them.
 static void WaitForCopiedRows(const uint8_t* buffer, int32_t endY)
@@ -198,6 +219,18 @@ enum class BlitPath : uint32_t
     WholeScaleRows,
     CopyDma,  // a whole rectangle, by the platform's DMA (RegisterRectCopy)
     RepeatRows,
+    // The same loops where they do more a pixel, apart: a path's cost a
+    // pixel is then one thing's, not two kinds of work averaged.
+    // TintRows at an alpha tint: every pixel blended
+    TintRowsFaded,
+    // RunRows in a colour
+    RunRowsTinted,
+    // RunRows at an alpha tint: every pixel blended
+    RunRowsFaded,
+    // TintRotatedRows of a filtered texture: four pixels read for one
+    SmoothRotatedRows,
+    // a faded rectangle, by the platform's blender (RegisterRectBlend)
+    BlendHardware,
     None
 };
 
@@ -206,7 +239,8 @@ constexpr const char* kBlitPathNames[] = {
     "CopyRows",   "ChromaSpans", "BlendSpans",         "TintRows",      "TintScaledRows",
     "ExpandRows", "Rows565A8",   "GenericScaledPlain", "GenericScaled", "GenericRotated",
     "AlphaRows",  "StretchRows", "TintRotatedRows",    "RunRows",       "WholeScaleRows",
-    "CopyDma",    "RepeatRows",
+    "CopyDma",    "RepeatRows",  "TintRowsFaded",      "RunRowsTinted", "RunRowsFaded",
+    "SmoothRotatedRows", "BlendHardware",
 };
 
 // Adds a blit's path to the profiler, or to the playing thread's totals.
@@ -309,6 +343,11 @@ void SetTargetLimit(int32_t left, int32_t top, int32_t right, int32_t bottom)
 void ClearTargetLimit()
 {
     s_Limit = ClipRect{};
+}
+
+ClipRect GetTargetLimit()
+{
+    return s_Limit;
 }
 
 void SwapClipState(ClipState& state)
@@ -719,8 +758,14 @@ static inline SrcKind KindOf(const Source& s)
 // The pixel pipeline
 // ============================================================================
 
+struct BlendTables;
+
 struct BlitParams
 {
+    // A tint's blend tables at its alpha, for the loops that use them, made
+    // (BlendTablesFor) before the blit's rows are drawn: on two cores each
+    // would otherwise make its own in the one place they are kept.
+    const BlendTables* blend = nullptr;
     bool hasTint = false;
     bool hasAlphaTint = false;
     bool hasKey = false;
@@ -839,6 +884,65 @@ static void MakeTintTables(TintTables& t, uint8_t tintR, uint8_t tintG, uint8_t 
     }
 }
 
+// A tint at one alpha (not 0 or 255) over RGB565, worked out for every pair
+// of source and destination channel values: r[s << 5 | d] is the red of a
+// tinted source red s over a destination red d, in the destination's 5 bits;
+// g the same for 6-bit green, b for blue. Each is what Blend565 makes of that
+// pair, so a pixel blended through them is the pixel the pipeline draws, for
+// three loads instead of four multiplies and the rounding. A blit at one
+// alpha tint blends every opaque pixel at that alpha: a light fading in, a
+// panel fading out. 6 KB, so made only for a blit big enough to pay for it
+// (BlendTablesFor) and kept for the next.
+struct BlendTables
+{
+    uint8_t r[32 * 32], g[64 * 64], b[32 * 32];
+};
+
+static void MakeBlendTables(BlendTables& bt, const TintTables& t, uint32_t a)
+{
+    const uint32_t invA = 255u - a;
+    for (uint32_t s = 0; s < 32; s++)
+    {
+        const uint32_t sr = t.r[s] * a, sb = t.b[s] * a;
+        for (uint32_t d = 0; d < 32; d++)
+        {
+            const uint32_t dd = (d << 3) * invA;
+            bt.r[(s << 5) | d] = static_cast<uint8_t>(Div255(sr + dd) >> 3);
+            bt.b[(s << 5) | d] = static_cast<uint8_t>(Div255(sb + dd) >> 3);
+        }
+    }
+    for (uint32_t s = 0; s < 64; s++)
+    {
+        const uint32_t sg = t.g[s] * a;
+        for (uint32_t d = 0; d < 64; d++)
+        {
+            bt.g[(s << 6) | d] = static_cast<uint8_t>(Div255(sg + (d << 2) * invA) >> 2);
+        }
+    }
+}
+
+// The blend tables for the last few tints and alphas, in internal RAM, made
+// as they are first wanted. Kept apart for each thread that draws, as the
+// tint tables are.
+struct BlendCache
+{
+    // a house of rooms, each fading at its own alpha
+    static constexpr uint32_t kEntries = 6;
+    BlendTables* tables[kEntries] = {};
+    // tint << 8 | alpha; 0 for none: no alpha here is 0
+    uint32_t keys[kEntries] = {};
+    uint32_t next = 0;
+    // Tints and alphas blended without tables so far, and how many pixels of
+    // each: what says one is worth making tables for (BlendTablesFor).
+    static constexpr uint32_t kWaiting = 8;
+    uint32_t waitingKeys[kWaiting] = {};
+    uint64_t waitingPixels[kWaiting] = {};
+    uint32_t waitingNext = 0;
+    // Internal RAM had no room for a table: the rest go to PSRAM without
+    // asking it again (each refusal is logged).
+    bool internalFull = false;
+};
+
 // The tables for the last few tints asked for, kept between blits: the same
 // tints are usually drawn many times a frame (a row of cards, each with its
 // coloured badge and white label; a particle emitter's colour while only its
@@ -852,6 +956,7 @@ struct PlayState
     TintTables tables[kTables];
     uint32_t keys[kTables];
     uint32_t next = 0;
+    BlendCache blends;
     struct PathTotal
     {
         uint64_t us = 0;
@@ -923,6 +1028,103 @@ static const TintTables& TintTablesFor(uint8_t tintR, uint8_t tintG, uint8_t tin
     return s_Tables[i];
 }
 
+// For the render profiler: how often the tables were there, were made, or
+// were not worth making, and how many pixels were blended with and without
+// them. Not from a playing thread: the profiler's counters are the drawing
+// thread's.
+static void CountBlend(const char* what, const char* pixelsOf, uint64_t pixels)
+{
+    if (!t_Play && DekiRendering::RenderProfiler::IsEnabled())
+    {
+        DekiRendering::RenderProfiler::Count(what);
+        DekiRendering::RenderProfiler::Count(pixelsOf, pixels);
+    }
+}
+
+// Making the tables takes about as long as blending four thousand pixels
+// without them saves, so they are made for a tint and alpha once that many
+// pixels have been blended with it without them: a picture fading is drawn a
+// strip at a time and a piece at a time, each blit small, the fade as a
+// whole tens of thousands of pixels a frame. One never costs more than
+// twice what it would have without them, and a small translucent thing
+// drawn once (a particle, a badge) never makes any.
+constexpr uint64_t kBlendTablesFrom = 4096;
+
+// The blend tables for tint (tintR, tintG, tintB) at alpha `a` (not 0 or
+// 255), whose tint tables are `t`, for a blit of `pixels` pixels. Null when
+// not worth making yet for so few, or when there is no memory for them: the
+// blit then blends as it would have.
+static const BlendTables* BlendTablesFor(const TintTables& t, uint8_t tintR, uint8_t tintG, uint8_t tintB,
+                                         uint32_t a, uint64_t pixels)
+{
+    static BlendCache s_Blends;
+    BlendCache& c = t_Play ? t_Play->blends : s_Blends;
+    const uint32_t key = (static_cast<uint32_t>(tintR) << 24) | (static_cast<uint32_t>(tintG) << 16) |
+                         (static_cast<uint32_t>(tintB) << 8) | a;
+    for (uint32_t i = 0; i < BlendCache::kEntries; i++)
+    {
+        if (c.keys[i] == key)
+        {
+            CountBlend("Blend tables used", "Pixels faded through blend tables", pixels);
+            return c.tables[i];
+        }
+    }
+    // Not made until this tint and alpha has blended enough without them.
+    uint32_t w = BlendCache::kWaiting;
+    for (uint32_t i = 0; i < BlendCache::kWaiting; i++)
+    {
+        if (c.waitingKeys[i] == key)
+        {
+            w = i;
+            break;
+        }
+    }
+    if (w == BlendCache::kWaiting)
+    {
+        w = c.waitingNext;
+        c.waitingNext = (c.waitingNext + 1) % BlendCache::kWaiting;
+        c.waitingKeys[w] = key;
+        c.waitingPixels[w] = 0;
+    }
+    c.waitingPixels[w] += pixels;
+    if (c.waitingPixels[w] < kBlendTablesFrom)
+    {
+        CountBlend("Blend tables not made yet (too few pixels so far)", "Pixels faded without blend tables", pixels);
+        return nullptr;
+    }
+    c.waitingKeys[w] = 0;
+    c.waitingPixels[w] = 0;
+    const uint32_t i = c.next;
+    if (!c.tables[i])
+    {
+        // In internal RAM, where the row loops read them fastest. Once it has
+        // had no room for one it is not asked again, and the rest go to PSRAM
+        // where there is one: each refusal is logged, and a log line over the
+        // serial port costs more than the tables save. Six kilobytes read over
+        // and over stay in the cache.
+        if (!c.internalFull)
+        {
+            c.tables[i] =
+                static_cast<BlendTables*>(Deki::Memory::Allocate(sizeof(BlendTables), Deki::Memory::Internal));
+            c.internalFull = c.tables[i] == nullptr;
+        }
+        if (!c.tables[i] && Deki::Memory::IsExternalAvailable())
+        {
+            c.tables[i] =
+                static_cast<BlendTables*>(Deki::Memory::Allocate(sizeof(BlendTables), Deki::Memory::External));
+        }
+        if (!c.tables[i])
+        {
+            return nullptr;
+        }
+    }
+    c.next = (c.next + 1) % BlendCache::kEntries;
+    MakeBlendTables(*c.tables[i], t, a);
+    CountBlend("Blend tables made", "Pixels faded through blend tables", pixels);
+    c.keys[i] = key;
+    return c.tables[i];
+}
+
 // The row loops below but BlitRows run from IRAM (DEKI_FAST_ATTR), and each
 // one Blit or BlitScaled calls is [[gnu::noinline]]: those run from flash,
 // and a loop inlined into one runs from flash with it, its IRAM copy dropped.
@@ -977,6 +1179,17 @@ static DEKI_FAST_ATTR void FillRow565(uint16_t* dst, int32_t n, uint16_t value)
     return Blend565(t.r[v >> 11], t.g[(v >> 5) & 0x3F], t.b[v & 0x1F], a, bg16);
 }
 
+// The same through a tint's blend tables at its alpha: the source pixel v
+// opaque, at the tables' alpha, over bg16 as stored.
+[[gnu::always_inline]] static inline uint16_t TableBlend565(const BlendTables& bt, uint32_t v, uint16_t bg16)
+{
+    const uint32_t bg = FromMemory565(bg16);
+    const uint32_t r = bt.r[((v >> 6) & 0x3E0u) | (bg >> 11)];
+    const uint32_t g = bt.g[((v << 1) & 0xFC0u) | ((bg >> 5) & 0x3Fu)];
+    const uint32_t b = bt.b[((v & 0x1Fu) << 5) | (bg & 0x1Fu)];
+    return ToMemory565(static_cast<uint16_t>((r << 11) | (g << 5) | b));
+}
+
 // One tinted source pixel of alpha `a` (already multiplied by any alpha tint,
 // not 0) onto an RGB565 destination pixel, as the pipeline composites it.
 // Always inlined: it runs per pixel, and a call (into flash, from the IRAM
@@ -997,13 +1210,28 @@ static DEKI_FAST_ATTR void FillRow565(uint16_t* dst, int32_t n, uint16_t value)
 // loop keeps what it needs in registers: an Xtensa core has few, and each one
 // spilled was a load per pixel.
 template <bool SourceAlpha, bool AlphaTint, int32_t Bpp>
-[[gnu::always_inline]] static inline void TintRun(const TintTables& t, const uint8_t* srcRow, uint16_t* dstRow,
-                                                  int32_t destX, int32_t x0, int32_t x1, uint32_t tintA)
+[[gnu::always_inline]] static inline void TintRun(const TintTables& t, const BlendTables* bt, const uint8_t* srcRow,
+                                                  uint16_t* dstRow, int32_t destX, int32_t x0, int32_t x1,
+                                                  uint32_t tintA)
 {
     const uint8_t* sp = srcRow + (x0 - destX) * Bpp;
     uint16_t* dp = dstRow + x0;
     if constexpr (AlphaTint)
     {
+        // With the blend's tables an opaque pixel is three lookups: nothing
+        // is remembered for it, and a picture with no alpha is only that.
+        if constexpr (!SourceAlpha)
+        {
+            if (bt)
+            {
+                const BlendTables& tables = *bt;
+                for (int32_t px = x0; px < x1; px++, sp += Bpp, dp++)
+                {
+                    *dp = TableBlend565(tables, FromMemory565(LoadU16(sp)), *dp);
+                }
+                return;
+            }
+        }
         // Every pixel blends: an alpha tint is below 255, and so is any alpha
         // it scales. The last blend is remembered: a translucent shape over a
         // flat background (a card's tinted glow, a faded panel) blends the
@@ -1022,14 +1250,31 @@ template <bool SourceAlpha, bool AlphaTint, int32_t Bpp>
                     continue;
                 }
             }
+            if constexpr (SourceAlpha)
+            {
+                if (bt && a8 == 255)
+                {
+                    *dp = TableBlend565(*bt, FromMemory565(LoadU16(sp)), *dp);
+                    continue;
+                }
+            }
             const uint32_t in = (a8 << 16) | LoadU16(sp);
             const uint16_t bg = *dp;
             if (in != lastIn || bg != lastBg)
             {
                 lastIn = in;
                 lastBg = bg;
-                const uint32_t a = Div255(a8 * tintA);
-                lastOut = a == 0 ? bg : TintBlend565(t, FromMemory565(static_cast<uint16_t>(in)), a, bg);
+                const uint32_t v = FromMemory565(static_cast<uint16_t>(in));
+                if (bt && a8 == 255)
+                {
+                    // at the tint's alpha, Div255(255 * a) being a
+                    lastOut = TableBlend565(*bt, v, bg);
+                }
+                else
+                {
+                    const uint32_t a = Div255(a8 * tintA);
+                    lastOut = a == 0 ? bg : TintBlend565(t, v, a, bg);
+                }
             }
             *dp = lastOut;
         }
@@ -1066,6 +1311,7 @@ template <bool SourceAlpha, bool AlphaTint, int32_t Bpp>
     const TintTables& t = TintTablesFor(p.tintR, p.tintG, p.tintB);
     const int32_t stride = SourceStride(source);
     const uint32_t tintA = p.tintA;
+    const BlendTables* bt = AlphaTint ? p.blend : nullptr;
 
     const int16_t* clear = SourceAlpha ? source.clearRowSpans : nullptr;
     const UniformRun* runs = SourceAlpha ? source.uniformRuns : nullptr;
@@ -1107,7 +1353,7 @@ template <bool SourceAlpha, bool AlphaTint, int32_t Bpp>
 #pragma GCC unroll 1
         for (int32_t i = 0; i < 6; i += 2)
         {
-            TintRun<SourceAlpha, AlphaTint, Bpp>(t, srcRow, dstRow, destX, parts[i], parts[i + 1], tintA);
+            TintRun<SourceAlpha, AlphaTint, Bpp>(t, bt, srcRow, dstRow, destX, parts[i], parts[i + 1], tintA);
         }
 
         if (ue > us)
@@ -1127,7 +1373,7 @@ template <bool SourceAlpha, bool AlphaTint, int32_t Bpp>
                     if (bg != lastBg)
                     {
                         lastBg = bg;
-                        lastOut = TintBlend565(t, v, tintA, bg);
+                        lastOut = bt ? TableBlend565(*bt, v, bg) : TintBlend565(t, v, tintA, bg);
                     }
                     dp[i] = lastOut;
                 }
@@ -2487,9 +2733,468 @@ bool ScaledCopyFor(const Source& s, int32_t w, int32_t h, Source& out)
 }
 }  // namespace
 
+
+// ============================================================================
+// Copies for the platform's blender (RegisterRectBlend)
+// ============================================================================
+
+namespace
+{
+// One picture in one colour, as the blender reads it: waiting for its second
+// frame, being made (rowsMade of its rows), or whole.
+struct BlendCopy
+{
+    const uint8_t* src = nullptr;
+    int32_t w = 0, h = 0, stride = 0, bpp = 0;
+    bool alpha = false;
+    // src is runs (BlitRuns), not pixels
+    bool runs = false;
+    uint8_t tint[3] = { 255, 255, 255 };
+    uint32_t firstSeen = 0;
+    uint32_t lastUsed = 0;
+    uint8_t* pixels = nullptr;
+    size_t bytes = 0;
+    int32_t rowsMade = 0;
+    // RectBlend::sourceSerial, once the copy is whole
+    uint32_t serial = 0;
+
+    // Between the copy's rows: a whole number of 32-bit words, which a
+    // blender's DMA reads rows in. An RGB565 copy of an odd width has a
+    // pixel to spare at the end of each row.
+    int32_t RowBytes() const { return alpha ? w * 4 : ((w + 1) & ~1) * 2; }
+};
+
+// A copy is kept two minutes after its last use (at 60 frames a second),
+// within the budget, which drops the oldest first: what faded once fades
+// again (a lamp switched off after it was switched on), and its first
+// frames then cost nothing more. An entry that never got a copy, a colour
+// seen in passing, goes after four seconds.
+constexpr uint32_t kBlendCopyKeepFrames = 7200;
+constexpr uint32_t kBlendCopyIdleFrames = 240;
+// As many as a scene of small faded pictures has (a room's furniture, each
+// piece with a lit picture of its own).
+constexpr size_t kBlendCopyMaxEntries = 384;
+// Pixels of copies made in one frame: about a millisecond and a half on an
+// ESP32-P4, so a fade that starts does not cost its first frames more than
+// the CPU drawing it does.
+constexpr int64_t kBlendCopyPixelsAFrame = 48 * 1024;
+
+std::vector<BlendCopy> s_BlendCopies;
+size_t s_BlendCopyBytes = 0;
+int64_t s_BlendCopyLeft = kBlendCopyPixelsAFrame;
+std::vector<uint16_t> s_BlendCopyRow;
+
+void EraseBlendCopy(size_t i)
+{
+    if (s_BlendCopies[i].pixels)
+    {
+        s_BlendCopyBytes -= s_BlendCopies[i].bytes;
+        Deki::Memory::Free(s_BlendCopies[i].pixels);
+    }
+    s_BlendCopies[i] = s_BlendCopies.back();
+    s_BlendCopies.pop_back();
+}
+
+void ClearBlendCopies()
+{
+    while (!s_BlendCopies.empty())
+    {
+        EraseBlendCopy(s_BlendCopies.size() - 1);
+    }
+}
+
+// Drops the copy used longest ago, never one used this frame. False when
+// there is none to drop.
+bool DropOldestBlendCopy(bool onlyWithPixels)
+{
+    size_t oldest = s_BlendCopies.size();
+    for (size_t i = 0; i < s_BlendCopies.size(); i++)
+    {
+        const BlendCopy& e = s_BlendCopies[i];
+        if ((e.pixels || !onlyWithPixels) && e.lastUsed != s_ScaledFrame &&
+            (oldest == s_BlendCopies.size() || e.lastUsed < s_BlendCopies[oldest].lastUsed))
+        {
+            oldest = i;
+        }
+    }
+    if (oldest == s_BlendCopies.size())
+    {
+        return false;
+    }
+    if (s_BlendCopies[oldest].pixels)
+    {
+        DekiRendering::RenderProfiler::Count("Blender copies dropped to make room");
+    }
+    EraseBlendCopy(oldest);
+    return true;
+}
+
+// Makes more of `e`'s copy, as far as this frame's share goes: the picture's
+// pixels in the tint, as TintRows_RGB565 draws them opaque. `s` is the
+// picture; for runs (BlitRuns) there is none, and e.src is the runs.
+void MakeBlendCopyRows(BlendCopy& e, const Source* s)
+{
+    BlitParams p;
+    p.tintR = e.tint[0];
+    p.tintG = e.tint[1];
+    p.tintB = e.tint[2];
+    p.hasTint = (p.tintR != 255 || p.tintG != 255 || p.tintB != 255);
+    // A pixel of the copy from a colour as the tint leaves it and an alpha.
+    auto store = [](uint8_t* dp, uint32_t c, uint8_t alpha)
+    {
+        const uint32_t r5 = c >> 11, g6 = (c >> 5) & 0x3Fu, b5 = c & 0x1Fu;
+        dp[0] = static_cast<uint8_t>((b5 << 3) | (b5 >> 2));
+        dp[1] = static_cast<uint8_t>((g6 << 2) | (g6 >> 4));
+        dp[2] = static_cast<uint8_t>((r5 << 3) | (r5 >> 2));
+        dp[3] = alpha;
+    };
+    if (e.runs)
+    {
+        const TintTables& t = TintTablesFor(p.tintR, p.tintG, p.tintB);
+        while (e.rowsMade < e.h && s_BlendCopyLeft > 0)
+        {
+            const int32_t y = e.rowsMade;
+            uint8_t* row = e.pixels + static_cast<size_t>(y) * static_cast<size_t>(e.RowBytes());
+            std::memset(row, 0, static_cast<size_t>(e.RowBytes()));
+            const uint8_t* r = e.src + LoadU16(e.src + static_cast<size_t>(y) * 2);
+            for (int32_t x = 0; x < e.w;)
+            {
+                x += r[0];
+                const int32_t copy = r[1];
+                const int32_t blend = r[2];
+                r += 3;
+                for (int32_t i = 0; i < copy; ++i, r += 2)
+                {
+                    const uint32_t v = Load565(r);
+                    store(row + static_cast<size_t>(x + i) * 4,
+                          FromMemory565(static_cast<uint16_t>(t.pr[v >> 11] | t.pg[(v >> 5) & 0x3F] | t.pb[v & 0x1F])),
+                          255);
+                }
+                x += copy;
+                for (int32_t i = 0; i < blend; ++i, r += 3)
+                {
+                    const uint32_t v = Load565(r);
+                    store(row + static_cast<size_t>(x + i) * 4,
+                          FromMemory565(static_cast<uint16_t>(t.pr[v >> 11] | t.pg[(v >> 5) & 0x3F] | t.pb[v & 0x1F])),
+                          r[2]);
+                }
+                x += blend;
+            }
+            e.rowsMade = y + 1;
+            s_BlendCopyLeft -= e.w;
+        }
+        return;
+    }
+    Source opaque = *s;
+    opaque.hasAlpha = false;
+    opaque.alphaRowSpans = nullptr;
+    opaque.clearRowSpans = nullptr;
+    opaque.uniformRuns = nullptr;
+    if (e.alpha && s_BlendCopyRow.size() < static_cast<size_t>(e.w))
+    {
+        s_BlendCopyRow.resize(static_cast<size_t>(e.w));
+    }
+    while (e.rowsMade < e.h && s_BlendCopyLeft > 0)
+    {
+        const int32_t y = e.rowsMade;
+        if (!e.alpha)
+        {
+            // Straight into the copy, a row of it the target.
+            const BlitBounds row{ 0, y, e.w, y + 1 };
+            TintRows_RGB565<false, false, 2>(opaque, reinterpret_cast<uint16_t*>(e.pixels), e.RowBytes() / 2, 0, 0, row,
+                                             p);
+        }
+        else
+        {
+            // The row's colours, then each with its alpha.
+            const BlitBounds row{ 0, 0, e.w, 1 };
+            TintRows_RGB565<false, false, 3>(opaque, s_BlendCopyRow.data(), e.w, 0, -y, row, p);
+            const uint8_t* sp = s->pixels + static_cast<size_t>(y) * static_cast<size_t>(e.stride);
+            uint8_t* dp = e.pixels + static_cast<size_t>(y) * static_cast<size_t>(e.w) * 4;
+            for (int32_t x = 0; x < e.w; x++, sp += 3, dp += 4)
+            {
+                store(dp, FromMemory565(s_BlendCopyRow[static_cast<size_t>(x)]), sp[2]);
+            }
+        }
+        e.rowsMade = y + 1;
+        s_BlendCopyLeft -= e.w;
+    }
+}
+
+bool SameBlendCopy(const BlendCopy& a, const BlendCopy& b)
+{
+    return a.src == b.src && a.w == b.w && a.h == b.h && a.stride == b.stride && a.bpp == b.bpp &&
+           a.alpha == b.alpha && a.runs == b.runs && a.tint[0] == b.tint[0] && a.tint[1] == b.tint[1] &&
+           a.tint[2] == b.tint[2];
+}
+
+// The entry `key` describes with memory for its copy, others dropped to
+// make room where the budget needs it. Null when there is none to be had.
+BlendCopy* AllocateBlendCopy(const BlendCopy& key)
+{
+    auto find = [&key]() -> BlendCopy*
+    {
+        for (BlendCopy& e : s_BlendCopies)
+        {
+            if (SameBlendCopy(e, key))
+            {
+                return &e;
+            }
+        }
+        return nullptr;
+    };
+    BlendCopy* found = find();
+    if (!found || found->pixels)
+    {
+        return found;
+    }
+    const size_t need = static_cast<size_t>(found->RowBytes()) * static_cast<size_t>(found->h);
+    if (need > s_BlendCopyBudget / 2)
+    {
+        return nullptr;
+    }
+    // Never this one: it was used this frame. Dropping moves the others.
+    while (s_BlendCopyBytes + need > s_BlendCopyBudget)
+    {
+        if (!DropOldestBlendCopy(true))
+        {
+            return nullptr;
+        }
+    }
+    found = find();
+    if (!found)
+    {
+        return nullptr;
+    }
+    found->pixels = static_cast<uint8_t*>(Deki::Memory::Allocate(need, Deki::Memory::External));
+    if (!found->pixels)
+    {
+        return nullptr;
+    }
+    found->bytes = need;
+    found->rowsMade = 0;
+    s_BlendCopyBytes += need;
+    return found;
+}
+
+// The copy `key` describes when it is whole. False: the CPU draws the
+// picture. `s` as for MakeBlendCopyRows.
+bool BlendCopyFor(const BlendCopy& key, const Source* s, const uint8_t*& pixels, int32_t& strideBytes,
+                  uint32_t* serial = nullptr)
+{
+    if (s_BlendCopyBudget == 0)
+    {
+        return false;
+    }
+    auto find = [&key]() -> BlendCopy*
+    {
+        for (BlendCopy& e : s_BlendCopies)
+        {
+            if (SameBlendCopy(e, key))
+            {
+                return &e;
+            }
+        }
+        return nullptr;
+    };
+    BlendCopy* found = find();
+    if (!found)
+    {
+        if (s_BlendCopies.size() >= kBlendCopyMaxEntries && !DropOldestBlendCopy(false))
+        {
+            return false;
+        }
+        BlendCopy e = key;
+        e.firstSeen = s_ScaledFrame;
+        e.lastUsed = s_ScaledFrame;
+        s_BlendCopies.push_back(e);
+        return false;
+    }
+    found->lastUsed = s_ScaledFrame;
+    // A colour seen only this frame may be one step of a colour changing.
+    if (found->firstSeen == s_ScaledFrame)
+    {
+        return false;
+    }
+    if (found->rowsMade < found->h || !found->pixels)
+    {
+        if (s_BlendCopyLeft <= 0)
+        {
+            return false;
+        }
+        found = AllocateBlendCopy(key);
+        if (!found)
+        {
+            return false;
+        }
+        MakeBlendCopyRows(*found, s);
+        if (found->rowsMade < found->h)
+        {
+            return false;
+        }
+        static uint32_t s_Serial = 0;
+        if (++s_Serial == 0)
+        {
+            s_Serial = 1;
+        }
+        found->serial = s_Serial;
+    }
+    if (serial)
+    {
+        *serial = found->serial;
+    }
+    pixels = found->pixels;
+    strideBytes = found->RowBytes();
+    return true;
+}
+}
+
+size_t BlendCopyBytes()
+{
+    return s_BlendCopyBytes;
+}
+
+size_t BlendCopyEntries()
+{
+    return s_BlendCopies.size();
+}
+
+// Whether a picture's part `b` at this alpha may go to the platform's
+// blender (RegisterRectBlend) at all: there is one, the part is large
+// enough, and there is something to blend (a fade, or at full strength a
+// picture with an alpha of its own: `sourceAlpha`).
+static bool BlendRectWanted(const BlitBounds& b, uint8_t alpha, bool sourceAlpha)
+{
+    if (t_Play || !s_RectBlend || alpha == 0 || (alpha == 255 && !sourceAlpha))
+    {
+        return false;
+    }
+    // The blender reads the pixels as the processor stores them.
+    if (ToMemory565(0x1234) != 0x1234)
+    {
+        return false;
+    }
+    const int32_t width = b.endX - b.startX;
+    const int32_t height = b.endY - b.startY;
+    if (width <= 0 || height <= 0 || static_cast<int64_t>(width) * height < s_RectBlendMinPixels)
+    {
+        DekiRendering::RenderProfiler::Count("Blends left to the CPU: too small for the blender");
+        return false;
+    }
+    return true;
+}
+
+// Hands the part `b` of a picture the blender reads (`blend.source` and the
+// three fields after it set) to it.
+static bool BlendRectHandOver(RectBlend& blend, uint16_t* target16, int32_t targetWidth, int32_t targetHeight,
+                              int32_t destX, int32_t destY, const BlitBounds& b, uint8_t alpha)
+{
+    WaitForCopiedRows(reinterpret_cast<const uint8_t*>(target16), b.endY);
+    blend.sourceX = b.startX - destX;
+    blend.sourceY = b.startY - destY;
+    blend.target = target16;
+    blend.targetWidth = targetWidth;
+    blend.targetHeight = targetHeight;
+    blend.x = b.startX;
+    blend.y = b.startY;
+    blend.width = b.endX - b.startX;
+    blend.height = b.endY - b.startY;
+    blend.alpha = alpha;
+    if (!s_RectBlend(blend))
+    {
+        DekiRendering::RenderProfiler::Count("Blends left to the CPU: the blender refused");
+        return false;
+    }
+    return true;
+}
+
+// A 1:1 RGB565 or RGB565A8 picture at an alpha tint, as one rectangle on the
+// platform's blender (RegisterRectBlend), when there is one, the rectangle is
+// large enough, and the blender can read the picture or a copy of it
+// (BlendCopyFor). False leaves it to TintRows_RGB565.
+static bool BlendRect_RGB565(const Source& source, bool alpha, uint16_t* target16, int32_t targetWidth,
+                             int32_t targetHeight, int32_t destX, int32_t destY, const BlitBounds& b,
+                             const BlitParams& p)
+{
+    if (source.uniformRows || source.uniformColumns || !BlendRectWanted(b, p.tintA, alpha))
+    {
+        return false;
+    }
+    RectBlend blend;
+    blend.sourceAlpha = alpha;
+    blend.source = source.pixels;
+    blend.sourceStrideBytes = SourceStride(source);
+    blend.sourceHeight = source.height;
+    blend.sourceSerial = 0;
+    if (alpha || p.hasTint || source.bytesPerPixel != 2)
+    {
+        BlendCopy key;
+        key.src = source.pixels;
+        key.w = source.width;
+        key.h = source.height;
+        key.stride = blend.sourceStrideBytes;
+        key.bpp = source.bytesPerPixel;
+        key.alpha = alpha;
+        key.tint[0] = p.tintR;
+        key.tint[1] = p.tintG;
+        key.tint[2] = p.tintB;
+        if (!BlendCopyFor(key, &source, blend.source, blend.sourceStrideBytes, &blend.sourceSerial))
+        {
+            DekiRendering::RenderProfiler::Count("Blends left to the CPU: no copy for the blender yet");
+            return false;
+        }
+    }
+    return BlendRectHandOver(blend, target16, targetWidth, targetHeight, destX, destY, b, p.tintA);
+}
+
+// Runs (BlitRuns) at an alpha tint, from a copy the blender reads. False
+// leaves them to TintRunRows_RGB565.
+static bool BlendRect_Runs(const uint8_t* runs, int32_t width, int32_t height, uint16_t* target16,
+                           int32_t targetWidth, int32_t targetHeight, int32_t destX, int32_t destY,
+                           const BlitBounds& b, const BlitParams& p)
+{
+    if (!BlendRectWanted(b, p.tintA, true))
+    {
+        return false;
+    }
+    BlendCopy key;
+    key.src = runs;
+    key.w = width;
+    key.h = height;
+    key.alpha = true;
+    key.runs = true;
+    key.tint[0] = p.tintR;
+    key.tint[1] = p.tintG;
+    key.tint[2] = p.tintB;
+    RectBlend blend;
+    blend.sourceAlpha = true;
+    blend.sourceHeight = height;
+    blend.sourceSerial = 0;
+    if (!BlendCopyFor(key, nullptr, blend.source, blend.sourceStrideBytes, &blend.sourceSerial))
+    {
+        DekiRendering::RenderProfiler::Count("Blends left to the CPU: no copy for the blender yet");
+        return false;
+    }
+    return BlendRectHandOver(blend, target16, targetWidth, targetHeight, destX, destY, b, p.tintA);
+}
+
 void NextFrame()
 {
     ++s_ScaledFrame;
+    s_BlendCopyLeft = kBlendCopyPixelsAFrame;
+    if (s_RectBlend)
+    {
+        DekiRendering::RenderProfiler::Count("Blender copies kept, KB", s_BlendCopyBytes / 1024u);
+        DekiRendering::RenderProfiler::Count("Blender copies kept, pictures", s_BlendCopies.size());
+    }
+    for (size_t i = s_BlendCopies.size(); i-- > 0;)
+    {
+        if (s_ScaledFrame - s_BlendCopies[i].lastUsed >
+            (s_BlendCopies[i].pixels ? kBlendCopyKeepFrames : kBlendCopyIdleFrames))
+        {
+            EraseBlendCopy(i);
+        }
+    }
     for (size_t i = s_Scaled.size(); i-- > 0;)
     {
         if (s_ScaledFrame - s_Scaled[i].lastUsed > kScaledIdleFrames)
@@ -2517,6 +3222,13 @@ void ForgetScaled(const uint8_t* begin, size_t bytes)
             EraseCopy(i);
         }
     }
+    for (size_t i = s_BlendCopies.size(); i-- > 0;)
+    {
+        if (s_BlendCopies[i].src >= begin && s_BlendCopies[i].src < end)
+        {
+            EraseBlendCopy(i);
+        }
+    }
 }
 
 void ClearScaledCache()
@@ -2529,6 +3241,7 @@ void ClearScaledCache()
     {
         EraseCopy(s_Scaled.size() - 1);
     }
+    ClearBlendCopies();
 }
 
 void SetScaledCacheLimits(size_t bytes, size_t entries)
@@ -2699,23 +3412,37 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
         if (!plainCopy && !plainSpans)
         {
             uint16_t* target16 = reinterpret_cast<uint16_t*>(target);
-            scope.path = BlitPath::TintRows;
+            const bool ownAlpha = kind == SrcKind::RGB565A8 && source.hasAlpha;
+            if ((p.hasAlphaTint || ownAlpha) &&
+                BlendRect_RGB565(source, ownAlpha, target16, targetWidth, targetHeight, destX, destY, bounds, p))
+            {
+                scope.path = BlitPath::BlendHardware;
+                return;
+            }
+            scope.path = p.hasAlphaTint ? BlitPath::TintRowsFaded : BlitPath::TintRows;
             // Made before rows may be drawn on two cores (DrawRows).
-            (void)TintTablesFor(p.tintR, p.tintG, p.tintB);
+            const TintTables& tables = TintTablesFor(p.tintR, p.tintG, p.tintB);
+            BlitParams q = p;
+            if (p.hasAlphaTint)
+            {
+                q.blend = BlendTablesFor(tables, p.tintR, p.tintG, p.tintB, p.tintA,
+                                         static_cast<uint64_t>(bounds.endX - bounds.startX) *
+                                             static_cast<uint64_t>(bounds.endY - bounds.startY));
+            }
             DrawRows(bounds,
                      [&](const BlitBounds& rows)
                      {
                          if (kind == SrcKind::RGB565A8 && source.hasAlpha)
                          {
-                             TintRowsFor<true, 3>(source, target16, targetWidth, destX, destY, rows, p);
+                             TintRowsFor<true, 3>(source, target16, targetWidth, destX, destY, rows, q);
                          }
                          else if (kind == SrcKind::RGB565A8)
                          {
-                             TintRowsFor<false, 3>(source, target16, targetWidth, destX, destY, rows, p);
+                             TintRowsFor<false, 3>(source, target16, targetWidth, destX, destY, rows, q);
                          }
                          else
                          {
-                             TintRowsFor<false, 2>(source, target16, targetWidth, destX, destY, rows, p);
+                             TintRowsFor<false, 2>(source, target16, targetWidth, destX, destY, rows, q);
                          }
                      });
             return;
@@ -2855,6 +3582,11 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
             }
             if (plain && kind == SrcKind::RGB565A8 && source.hasAlpha)
             {
+                if (BlendRect_RGB565(source, true, target16, targetWidth, targetHeight, destX, destY, bounds, p))
+                {
+                    scope.path = BlitPath::BlendHardware;
+                    return;
+                }
                 scope.path = BlitPath::BlendSpans;
                 DrawRows(bounds, [&](const BlitBounds& rows)
                          { BlendRows_RGB565A8_to_RGB565(source, target16, targetWidth, destX, destY, rows); });
@@ -2968,6 +3700,59 @@ size_t PackRuns(const uint8_t* pixels, int32_t width, int32_t height, int32_t st
     }
     return used;
 }
+// Copies `bytes` bytes of a run's pixels to a row, as memcpy does. A run's
+// pixels follow its three counts, so they start at any address, and the row
+// is at an even one: three times in four the two are not a whole word apart,
+// and the C library then copies a byte at a time, three times slower than
+// words out of external memory. Here the row is written a word at a time
+// whatever the run's address, each word put together from the two aligned
+// words of the run it lies across.
+//
+// It reads the aligned word `from` starts in, so up to three bytes before
+// `from`: a run's pixels are never at the start of their picture (the rows'
+// offsets and the run's counts come first), so those are the picture's own.
+// It reads nothing past the end.
+[[gnu::always_inline]] static inline void CopyRunBytes(uint8_t* to, const uint8_t* from, size_t bytes)
+{
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    std::memcpy(to, from, bytes);
+#else
+    if (bytes < 24 || ((reinterpret_cast<uintptr_t>(to) ^ reinterpret_cast<uintptr_t>(from)) & 3u) == 0)
+    {
+        // short, or a whole word apart: copied in words as it is
+        std::memcpy(to, from, bytes);
+        return;
+    }
+    while ((reinterpret_cast<uintptr_t>(to) & 3u) != 0)
+    {
+        *to++ = *from++;
+        --bytes;
+    }
+    // 8, 16 or 24
+    const uint32_t shift = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(from) & 3u) * 8u;
+    // Both known to the compiler as at whole words: one load, one store each.
+#if defined(__GNUC__)
+    const uint8_t* word = static_cast<const uint8_t*>(__builtin_assume_aligned(from - (shift >> 3), 4));
+    to = static_cast<uint8_t*>(__builtin_assume_aligned(to, 4));
+#else
+    const uint8_t* word = from - (shift >> 3);
+#endif
+    uint32_t have;
+    std::memcpy(&have, word, 4);
+    // All but the last whole word: the word after it may end past the run.
+    const size_t words = bytes / 4 - 1;
+    for (size_t i = 0; i < words; ++i)
+    {
+        uint32_t next;
+        std::memcpy(&next, word + (i + 1) * 4, 4);
+        const uint32_t out = (have >> shift) | (next << (32u - shift));
+        std::memcpy(to + i * 4, &out, 4);
+        have = next;
+    }
+    std::memcpy(to + words * 4, from + words * 4, bytes - words * 4);
+#endif
+}
+
 // The rows of BlitRuns. Not inlined into its caller, which runs from flash:
 // the loop must stay in IRAM.
 [[gnu::noinline]] static DEKI_FAST_ATTR void RunRows_RGB565(const uint8_t* runs, uint16_t* target16,
@@ -2991,8 +3776,8 @@ size_t PackRuns(const uint8_t* pixels, int32_t width, int32_t height, int32_t st
             const int32_t right = std::min(x + copy, b.endX);
             if (left < right)
             {
-                std::memcpy(dstRow + left, p + static_cast<size_t>(left - x) * 2,
-                            static_cast<size_t>(right - left) * 2);
+                CopyRunBytes(reinterpret_cast<uint8_t*>(dstRow + left), p + static_cast<size_t>(left - x) * 2,
+                             static_cast<size_t>(right - left) * 2);
             }
             p += static_cast<size_t>(copy) * 2;
             x += copy;
@@ -3020,6 +3805,7 @@ TintRunRows_RGB565(const uint8_t* runs, uint16_t* target16, int32_t targetWidth,
 {
     const TintTables& t = TintTablesFor(tint.tintR, tint.tintG, tint.tintB);
     const uint32_t tintA = tint.tintA;
+    const BlendTables* bt = AlphaTint ? tint.blend : nullptr;
     const int32_t rowEnd = std::min(destX + width, b.endX);
     for (int32_t py = b.startY; py < b.endY; py++)
     {
@@ -3034,16 +3820,28 @@ TintRunRows_RGB565(const uint8_t* runs, uint16_t* target16, int32_t targetWidth,
 
             const int32_t left = std::max(x, b.startX);
             const int32_t right = std::min(x + copy, b.endX);
-            for (int32_t px = left; px < right; ++px)
+            if (bt)
             {
-                const uint32_t v = Load565(p + static_cast<size_t>(px - x) * 2);
-                if constexpr (AlphaTint)
+                for (int32_t px = left; px < right; ++px)
                 {
-                    dstRow[px] = TintBlend565(t, v, tintA, dstRow[px]);  // opaque, at the tint's alpha
+                    dstRow[px] = TableBlend565(*bt, Load565(p + static_cast<size_t>(px - x) * 2), dstRow[px]);
                 }
-                else
+            }
+            else
+            {
+                for (int32_t px = left; px < right; ++px)
                 {
-                    dstRow[px] = static_cast<uint16_t>(t.pr[v >> 11] | t.pg[(v >> 5) & 0x3F] | t.pb[v & 0x1F]);
+                    const uint32_t v = Load565(p + static_cast<size_t>(px - x) * 2);
+                    if constexpr (AlphaTint)
+                    {
+                        // opaque, at the tint's alpha
+                        dstRow[px] = TintBlend565(t, v, tintA, dstRow[px]);
+                    }
+                    else
+                    {
+                        dstRow[px] =
+                            static_cast<uint16_t>(t.pr[v >> 11] | t.pg[(v >> 5) & 0x3F] | t.pb[v & 0x1F]);
+                    }
                 }
             }
             p += static_cast<size_t>(copy) * 2;
@@ -3105,20 +3903,30 @@ void BlitRuns(const uint8_t* runs, int32_t width, int32_t height, uint8_t* targe
     }
     PathScope scope(static_cast<uint64_t>(bounds.endX - bounds.startX) *
                     static_cast<uint64_t>(bounds.endY - bounds.startY));
-    scope.path = BlitPath::RunRows;
     uint16_t* target16 = reinterpret_cast<uint16_t*>(target);
-    if (tintR == 255 && tintG == 255 && tintB == 255 && tintA == 255)
-    {
-        RunRows_RGB565(runs, target16, targetWidth, destX, destY, width, bounds);
-        return;
-    }
+    scope.path = tintA != 255 ? BlitPath::RunRowsFaded
+                              : (tintR != 255 || tintG != 255 || tintB != 255) ? BlitPath::RunRowsTinted
+                                                                               : BlitPath::RunRows;
     BlitParams tint;
     tint.tintR = tintR;
     tint.tintG = tintG;
     tint.tintB = tintB;
     tint.tintA = tintA;
+    if (BlendRect_Runs(runs, width, height, target16, targetWidth, targetHeight, destX, destY, bounds, tint))
+    {
+        scope.path = BlitPath::BlendHardware;
+        return;
+    }
+    if (tintR == 255 && tintG == 255 && tintB == 255 && tintA == 255)
+    {
+        RunRows_RGB565(runs, target16, targetWidth, destX, destY, width, bounds);
+        return;
+    }
     if (tintA != 255)
     {
+        tint.blend = BlendTablesFor(TintTablesFor(tintR, tintG, tintB), tintR, tintG, tintB, tintA,
+                                    static_cast<uint64_t>(bounds.endX - bounds.startX) *
+                                        static_cast<uint64_t>(bounds.endY - bounds.startY));
         TintRunRows_RGB565<true>(runs, target16, targetWidth, destX, destY, width, bounds, tint);
     }
     else
@@ -3291,6 +4099,246 @@ template <bool SourceAlpha, int32_t Bpp>
     }
 }
 
+// The same blit of a picture whose filter is not Point: each pixel is the
+// four source pixels around where it lands, mixed by how near each is, and
+// past the picture's edge they count as clear, so a turned sprite's edges
+// and what is inside it are smooth where reading the one nearest pixel
+// leaves steps. Not in IRAM: a turned, filtered sprite is small and rare,
+// and internal memory is not.
+template <bool SourceAlpha, int32_t Bpp>
+[[gnu::noinline]] static void SmoothRotatedRows_RGB565(const Source& source, uint16_t* target16, int32_t targetWidth,
+                                                       const RotatedBlitArgs& a, const BlitParams& p)
+{
+    const TintTables& t = TintTablesFor(p.tintR, p.tintG, p.tintB);
+    const int32_t stride = SourceStride(source);
+    const uint32_t srcW = static_cast<uint32_t>(source.width), srcH = static_cast<uint32_t>(source.height);
+    const bool alphaTint = p.hasAlphaTint;
+    const uint32_t tintA = p.tintA;
+
+    // The walk in pixel centres: a source pixel's centre is half a pixel in.
+    int32_t rowSx = a.rowSx - 0x8000, rowSy = a.rowSy - 0x8000;
+    for (int32_t py = a.startY; py < a.endY; py++, rowSx += a.dSxDy, rowSy += a.dSyDy)
+    {
+        // From one pixel before the picture (its first column mixed with
+        // nothing) to its last.
+        int32_t k0, k1;
+        if (!InsideRun(rowSx + 0x10000, rowSy + 0x10000, a, srcW + 1, srcH + 1, k0, k1))
+        {
+            continue;
+        }
+        int32_t sx = StepsAlong(rowSx, a.dSxDx, k0), sy = StepsAlong(rowSy, a.dSyDx, k0);
+        uint16_t* dp = target16 + static_cast<size_t>(py) * static_cast<size_t>(targetWidth) + a.startX + k0;
+        for (int32_t k = k0; k < k1; k++, dp++, sx += a.dSxDx, sy += a.dSyDx)
+        {
+            const int32_t ix = sx >> 16, iy = sy >> 16;
+            const uint32_t fx = (static_cast<uint32_t>(sx) >> 8) & 0xFFu, fy = (static_cast<uint32_t>(sy) >> 8) & 0xFFu;
+            const uint32_t weights[4] = { (256u - fx) * (256u - fy), fx * (256u - fy), (256u - fx) * fy, fx * fy };
+            uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+            // Inside the picture, where its four pixels are all opaque (most
+            // of a sprite) or all clear: the same sums without the edges'
+            // checks and divisions, which are most of what a pixel costs.
+            if (static_cast<uint32_t>(ix) < srcW - 1 && static_cast<uint32_t>(iy) < srcH - 1)
+            {
+                const uint8_t* s0 = source.pixels + static_cast<size_t>(iy) * stride + static_cast<size_t>(ix) * Bpp;
+                const uint8_t* s1 = s0 + stride;
+                bool opaque = true;
+                if constexpr (SourceAlpha)
+                {
+                    const uint32_t all = s0[2] & s0[Bpp + 2] & s1[2] & s1[Bpp + 2];
+                    const uint32_t any = s0[2] | s0[Bpp + 2] | s1[2] | s1[Bpp + 2];
+                    if (any == 0)
+                    {
+                        continue;
+                    }
+                    opaque = all == 255;
+                }
+                if (opaque)
+                {
+                    const uint32_t v0 = Load565(s0), v1 = Load565(s0 + Bpp), v2 = Load565(s1), v3 = Load565(s1 + Bpp);
+                    const uint32_t r = (weights[0] * (v0 >> 11) + weights[1] * (v1 >> 11) + weights[2] * (v2 >> 11) +
+                                        weights[3] * (v3 >> 11) + 0x8000u) >> 16;
+                    const uint32_t g = (weights[0] * ((v0 >> 5) & 0x3Fu) + weights[1] * ((v1 >> 5) & 0x3Fu) +
+                                        weights[2] * ((v2 >> 5) & 0x3Fu) + weights[3] * ((v3 >> 5) & 0x3Fu) + 0x8000u) >> 16;
+                    const uint32_t bl = (weights[0] * (v0 & 0x1Fu) + weights[1] * (v1 & 0x1Fu) + weights[2] * (v2 & 0x1Fu) +
+                                         weights[3] * (v3 & 0x1Fu) + 0x8000u) >> 16;
+                    const uint32_t alpha = alphaTint ? tintA : 255u;
+                    if (alpha != 0)
+                    {
+                        TintPixel565(t, (r << 11) | (g << 5) | bl, alpha, dp);
+                    }
+                    continue;
+                }
+            }
+            for (int32_t c = 0; c < 4; ++c)
+            {
+                const uint32_t x = static_cast<uint32_t>(ix + (c & 1)), y = static_cast<uint32_t>(iy + (c >> 1));
+                if (weights[c] == 0 || x >= srcW || y >= srcH)
+                {
+                    continue;
+                }
+                const uint8_t* sp = source.pixels + static_cast<size_t>(y) * stride + static_cast<size_t>(x) * Bpp;
+                uint32_t alpha = 255;
+                if constexpr (SourceAlpha)
+                {
+                    alpha = sp[2];
+                    if (alpha == 0)
+                    {
+                        continue;
+                    }
+                }
+                const uint32_t v = Load565(sp);
+                // at most 65536 * 255
+                const uint32_t wa = weights[c] * alpha;
+                sumA += wa;
+                sumR += wa * (v >> 11);
+                sumG += wa * ((v >> 5) & 0x3Fu);
+                sumB += wa * (v & 0x1Fu);
+            }
+            uint32_t alpha = (sumA + 0x8000u) >> 16;
+            if (alpha == 0)
+            {
+                continue;
+            }
+            // The colour is what the pixels that are there mix to; how much
+            // of them there is, is the alpha.
+            const uint32_t half = sumA >> 1;
+            const uint32_t v = (((sumR + half) / sumA) << 11) | (((sumG + half) / sumA) << 5) | ((sumB + half) / sumA);
+            if (alphaTint)
+            {
+                alpha = Div255(alpha * tintA);
+                if (alpha == 0)
+                {
+                    continue;
+                }
+            }
+            TintPixel565(t, v, alpha, dp);
+        }
+    }
+}
+
+// A source pixel of any kind, for the blit below: clear where it is the
+// picture's key colour.
+static inline void ReadAnySrcPixel(SrcKind kind, const uint8_t* sp, bool hasAlpha, const BlitParams& p, uint8_t& r,
+                                   uint8_t& g, uint8_t& b, uint8_t& a)
+{
+    switch (kind)
+    {
+        case SrcKind::RGB565: ReadSrcPixel<SrcKind::RGB565>(sp, hasAlpha, r, g, b, a); break;
+        case SrcKind::RGB565A8: ReadSrcPixel<SrcKind::RGB565A8>(sp, hasAlpha, r, g, b, a); break;
+        case SrcKind::RGBA8888: ReadSrcPixel<SrcKind::RGBA8888>(sp, hasAlpha, r, g, b, a); break;
+        case SrcKind::RGB888: ReadSrcPixel<SrcKind::RGB888>(sp, hasAlpha, r, g, b, a); break;
+        case SrcKind::ALPHA8: ReadSrcPixel<SrcKind::ALPHA8>(sp, hasAlpha, r, g, b, a); break;
+    }
+    if (p.hasKey && r == p.keyR && g == p.keyG && b == p.keyB)
+    {
+        a = 0;
+    }
+}
+
+// A filtered picture turned, of any kind onto any target, with whatever the
+// pipeline does: a key colour (its pixels count as clear, so none of the key
+// is mixed in), flips, a stretched strip, a tint, ordered dither. Each pixel
+// is the four source pixels around where it lands, as in
+// SmoothRotatedRows_RGB565, which draws the common case faster; this one
+// reads its source by kind for every pixel, in one loop for each target, and
+// runs from flash.
+template <Deki::ColorFormat F>
+[[gnu::noinline]] static void SmoothRotatedBlitT(SrcKind kind, const Source& source, uint8_t* target,
+                                                 int32_t targetWidth, const RotatedBlitArgs& a, const BlitParams& p)
+{
+    const int32_t stride = SourceStride(source);
+    const int32_t bpp = source.bytesPerPixel;
+    const uint32_t srcW = static_cast<uint32_t>(DrawnWidth(source)), srcH = static_cast<uint32_t>(DrawnHeight(source));
+    // A stretched strip's every column (or row) is its one.
+    const int32_t keepX = source.stretchWidth > 0 ? 0 : -1;
+    const int32_t keepY = source.stretchHeight > 0 ? 0 : -1;
+
+    int32_t rowSx = a.rowSx - 0x8000, rowSy = a.rowSy - 0x8000;
+    for (int32_t py = a.startY; py < a.endY; py++, rowSx += a.dSxDy, rowSy += a.dSyDy)
+    {
+        int32_t k0, k1;
+        if (!InsideRun(rowSx + 0x10000, rowSy + 0x10000, a, srcW + 1, srcH + 1, k0, k1))
+        {
+            continue;
+        }
+        int32_t sx = StepsAlong(rowSx, a.dSxDx, k0), sy = StepsAlong(rowSy, a.dSyDx, k0);
+        const size_t rowIdx = static_cast<size_t>(py) * static_cast<size_t>(targetWidth);
+        for (int32_t px = a.startX + k0; px < a.startX + k1; px++, sx += a.dSxDx, sy += a.dSyDx)
+        {
+            const int32_t ix = sx >> 16, iy = sy >> 16;
+            const uint32_t fx = (static_cast<uint32_t>(sx) >> 8) & 0xFFu, fy = (static_cast<uint32_t>(sy) >> 8) & 0xFFu;
+            const uint32_t weights[4] = { (256u - fx) * (256u - fy), fx * (256u - fy), (256u - fx) * fy, fx * fy };
+            // At most 65536 * 255 * 255 in all: the weights add up to 65536.
+            uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+            for (int32_t c = 0; c < 4; ++c)
+            {
+                const uint32_t x = static_cast<uint32_t>(ix + (c & 1)), y = static_cast<uint32_t>(iy + (c >> 1));
+                if (weights[c] == 0 || x >= srcW || y >= srcH)
+                {
+                    continue;
+                }
+                int32_t tx = static_cast<int32_t>(x) & keepX, ty = static_cast<int32_t>(y) & keepY;
+                if (p.flips)
+                {
+                    ApplyFlips(source, tx, ty);
+                }
+                uint8_t r, g, b, alpha;
+                ReadAnySrcPixel(kind, source.pixels + ty * stride + tx * bpp, source.hasAlpha, p, r, g, b, alpha);
+                if (alpha == 0)
+                {
+                    continue;
+                }
+                const uint32_t wa = weights[c] * alpha;
+                sumA += wa;
+                sumR += wa * r;
+                sumG += wa * g;
+                sumB += wa * b;
+            }
+            const uint32_t alpha = (sumA + 0x8000u) >> 16;
+            if (alpha == 0)
+            {
+                continue;
+            }
+            // The colour is what the pixels that are there mix to; how much
+            // of them there is, is the alpha. Then as the pipeline draws a
+            // pixel of that colour and alpha (CompositePixel, its key done).
+            const uint32_t half = sumA >> 1;
+            uint8_t r = static_cast<uint8_t>((sumR + half) / sumA), g = static_cast<uint8_t>((sumG + half) / sumA),
+                    b = static_cast<uint8_t>((sumB + half) / sumA);
+            if (p.hasTint)
+            {
+                r = Div255(r * p.tintR);
+                g = Div255(g * p.tintG);
+                b = Div255(b * p.tintB);
+            }
+            const uint8_t effA = p.hasAlphaTint ? Div255(alpha * p.tintA) : static_cast<uint8_t>(alpha);
+            if (effA == 0)
+            {
+                continue;
+            }
+            const size_t idx = rowIdx + static_cast<size_t>(px);
+            if (p.dither)
+            {
+                if (effA > BayerThreshold(px, py))
+                {
+                    WriteDstPixel<F>(target, idx, r, g, b, 255);
+                }
+                continue;
+            }
+            if (effA == 255)
+            {
+                WriteDstPixel<F>(target, idx, r, g, b, 255);
+                continue;
+            }
+            uint8_t bgR, bgG, bgB, bgA;
+            ReadDstPixel<F>(target, idx, bgR, bgG, bgB, bgA);
+            const uint32_t invA = 255u - effA;
+            WriteDstPixel<F>(target, idx, Div255(r * effA + bgR * invA), Div255(g * effA + bgG * invA),
+                             Div255(b * effA + bgB * invA), AlphaUnion(effA, bgA));
+        }
+    }
+}
+
 template <Deki::ColorFormat F>
 static void RotatedBlitForTarget(SrcKind kind, const Source& source, uint8_t* target, int32_t targetWidth,
                                  const RotatedBlitArgs& a, const BlitParams& p)
@@ -3336,6 +4384,30 @@ bool CoversRect(const Source& source, int32_t screenX, int32_t screenY, float sc
     return !clip.IsSet() || (clip.left <= left && clip.top <= top && clip.right >= right && clip.bottom >= bottom);
 }
 
+// Whether any of `count` bytes is not 0, a word at a time: a mask's empty
+// rows are most of what VisibleBounds reads.
+static bool AnyByteSet(const uint8_t* bytes, int32_t count)
+{
+    int32_t i = 0;
+    for (; i + 4 <= count; i += 4)
+    {
+        uint32_t word;
+        std::memcpy(&word, bytes + i, 4);
+        if (word != 0)
+        {
+            return true;
+        }
+    }
+    for (; i < count; ++i)
+    {
+        if (bytes[i] != 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool VisibleBounds(const Source& source, int32_t& left, int32_t& top, int32_t& right, int32_t& bottom)
 {
     const int32_t w = source.width, h = source.height;
@@ -3360,31 +4432,74 @@ bool VisibleBounds(const Source& source, int32_t& left, int32_t& top, int32_t& r
     for (int32_t y = 0; y < h; ++y)
     {
         const uint8_t* row = source.pixels + static_cast<size_t>(y) * stride + alphaAt;
-        int32_t first = -1, last = -1;
-        for (int32_t x = 0; x < w; ++x)
-        {
-            if (row[static_cast<size_t>(x) * bpp] != 0)
-            {
-                first = x;
-                break;
-            }
-        }
-        if (first < 0)
+        // Once a row has something, a later row is searched only outside
+        // the columns found so far, and through them just far enough to
+        // know it has anything: a shape's mask remade every frame (a dial's
+        // arc) is then mostly not read.
+        if (bpp == 1 && !AnyByteSet(row, w))
         {
             continue;
         }
-        for (int32_t x = w - 1; x >= first; --x)
+        if (maxY < 0)
+        {
+            int32_t first = -1, last = -1;
+            for (int32_t x = 0; x < w; ++x)
+            {
+                if (row[static_cast<size_t>(x) * bpp] != 0)
+                {
+                    first = x;
+                    break;
+                }
+            }
+            if (first < 0)
+            {
+                continue;
+            }
+            for (int32_t x = w - 1; x >= first; --x)
+            {
+                if (row[static_cast<size_t>(x) * bpp] != 0)
+                {
+                    last = x;
+                    break;
+                }
+            }
+            minX = first;
+            maxX = last;
+            minY = maxY = y;
+            continue;
+        }
+        bool any = false;
+        for (int32_t x = 0; x < minX; ++x)
         {
             if (row[static_cast<size_t>(x) * bpp] != 0)
             {
-                last = x;
+                minX = x;
+                any = true;
                 break;
             }
         }
-        minX = std::min(minX, first);
-        maxX = std::max(maxX, last);
-        minY = std::min(minY, y);
-        maxY = y;
+        for (int32_t x = w - 1; x > maxX; --x)
+        {
+            if (row[static_cast<size_t>(x) * bpp] != 0)
+            {
+                maxX = x;
+                any = true;
+                break;
+            }
+        }
+        if (bpp == 1)
+        {
+            // looked at above
+            any = true;
+        }
+        for (int32_t x = minX; !any && x <= maxX; ++x)
+        {
+            any = row[static_cast<size_t>(x) * bpp] != 0;
+        }
+        if (any)
+        {
+            maxY = y;
+        }
     }
     if (maxY < 0)
     {
@@ -3547,6 +4662,14 @@ bool BlitArea(const Source& source, int32_t screenX, int32_t screenY, float scal
         minY = i == 0 ? ry : std::min(minY, ry);
         maxY = i == 0 ? ry : std::max(maxY, ry);
     }
+    if (source.filter != Deki::TextureFilter::Point)
+    {
+        // As Blit: a filtered picture fades out over the half pixel past its edge.
+        minX -= 0.5f;
+        minY -= 0.5f;
+        maxX += 0.5f;
+        maxY += 0.5f;
+    }
     left = screenX + static_cast<int32_t>(std::floor(minX));
     right = screenX + static_cast<int32_t>(std::floor(maxX + 1));
     top = screenY + static_cast<int32_t>(std::floor(minY));
@@ -3617,6 +4740,15 @@ void Blit(const Source& source, uint8_t* target, int32_t targetWidth, int32_t ta
             minY = std::min(minY, ry);
             maxY = std::max(maxY, ry);
         }
+    }
+
+    // A filtered picture fades out over the half pixel past its edge.
+    if (source.filter != Deki::TextureFilter::Point)
+    {
+        minX -= 0.5f;
+        minY -= 0.5f;
+        maxX += 0.5f;
+        maxY += 0.5f;
     }
 
     ClipRect clip = GetCurrentClipRect();
@@ -3736,8 +4868,25 @@ void Blit(const Source& source, uint8_t* target, int32_t targetWidth, int32_t ta
     if (targetFormat == Deki::ColorFormat::RGB565 && (kind == SrcKind::RGB565 || kind == SrcKind::RGB565A8) &&
         !p.hasKey && !p.dither && !p.flips && source.stretchWidth == 0 && source.stretchHeight == 0)
     {
-        scope.path = BlitPath::TintRotatedRows;
+        scope.path = source.filter != Deki::TextureFilter::Point ? BlitPath::SmoothRotatedRows
+                                                                 : BlitPath::TintRotatedRows;
         uint16_t* target16 = reinterpret_cast<uint16_t*>(target);
+        if (source.filter != Deki::TextureFilter::Point)
+        {
+            if (kind == SrcKind::RGB565A8 && source.hasAlpha)
+            {
+                SmoothRotatedRows_RGB565<true, 3>(source, target16, targetWidth, args, p);
+            }
+            else if (kind == SrcKind::RGB565A8)
+            {
+                SmoothRotatedRows_RGB565<false, 3>(source, target16, targetWidth, args, p);
+            }
+            else
+            {
+                SmoothRotatedRows_RGB565<false, 2>(source, target16, targetWidth, args, p);
+            }
+            return;
+        }
         if (kind == SrcKind::RGB565A8 && source.hasAlpha)
         {
             TintRotatedRows_RGB565<true, 3>(source, target16, targetWidth, args, p);
@@ -3749,6 +4898,26 @@ void Blit(const Source& source, uint8_t* target, int32_t targetWidth, int32_t ta
         else
         {
             TintRotatedRows_RGB565<false, 2>(source, target16, targetWidth, args, p);
+        }
+        return;
+    }
+    if (source.filter != Deki::TextureFilter::Point)
+    {
+        scope.path = BlitPath::SmoothRotatedRows;
+        switch (targetFormat)
+        {
+            case Deki::ColorFormat::RGB565:
+                SmoothRotatedBlitT<Deki::ColorFormat::RGB565>(kind, source, target, targetWidth, args, p);
+                break;
+            case Deki::ColorFormat::RGB888:
+                SmoothRotatedBlitT<Deki::ColorFormat::RGB888>(kind, source, target, targetWidth, args, p);
+                break;
+            case Deki::ColorFormat::ARGB8888:
+                SmoothRotatedBlitT<Deki::ColorFormat::ARGB8888>(kind, source, target, targetWidth, args, p);
+                break;
+            case Deki::ColorFormat::RGB565A8:
+                SmoothRotatedBlitT<Deki::ColorFormat::RGB565A8>(kind, source, target, targetWidth, args, p);
+                break;
         }
         return;
     }

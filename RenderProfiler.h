@@ -20,6 +20,12 @@ class RendererComponent;
 /// text, baking a gradient) and blitting them, and how many source pixels
 /// that was. Off until a clock is given; a platform turns it on to measure a
 /// game on the hardware (the ESP32 HAL's DEKI:PROFILE).
+///
+/// What is measured is gathered a frame at a time and added to the totals
+/// when the frame ends (CountFrame), so the totals can be of the slow frames
+/// alone (OnlyFramesSlowerThan): a game that is smooth but for a fade or a
+/// scroll shows what those frames cost, not that cost thinned by all the
+/// frames that were fine.
 namespace RenderProfiler
 {
 
@@ -39,6 +45,8 @@ constexpr uint32_t kScroll = 4;  // moving the last frame for a camera that scro
 constexpr uint32_t kPasses = 5;  // render passes' Execute, their blits included
 constexpr uint32_t kRecord = 6;  // a frame recorded to draw its strips on two cores
 constexpr uint32_t kPlay = 7;    // its strips drawn, on two cores
+// the frame handed to the display once its strips are sent
+constexpr uint32_t kFinish = 8;
 
 struct Entry
 {
@@ -54,6 +62,8 @@ struct Entry
 /// the report, where a stripped build's registry cannot.
 DEKI_RENDERING_API void AddContent(uint32_t typeId, uint64_t us, const char* name = nullptr);
 DEKI_RENDERING_API void AddBlit(uint32_t typeId, uint64_t us, uint64_t pixels, const char* name = nullptr);
+/// Ends the frame measured so far and starts the next: a frame is from one
+/// call to the one after.
 DEKI_RENDERING_API void CountFrame();
 /// How many frames CountFrame has counted since the profiler came on: which
 /// frame GPU work was for, its results arriving later.
@@ -62,6 +72,69 @@ DEKI_RENDERING_API uint32_t FrameNumber();
 /// What was measured since the last call, most expensive first, and over how
 /// many frames; then starts again.
 DEKI_RENDERING_API std::vector<Entry> Take(uint32_t& frames);
+
+/// Keeps only frames that took at least `us` microseconds, from one
+/// CountFrame to the next, in what Take, TakePaths, TakeObjects and
+/// TakeCounters report; 0 (the default) keeps every frame. TakeFrameTimes
+/// still tells of all of them.
+DEKI_RENDERING_API void OnlyFramesSlowerThan(uint64_t us);
+
+/// How long the frames took, every one of them, kept or not.
+struct FrameTimes
+{
+    // frames whose length is known
+    uint32_t frames = 0;
+    // their lengths together
+    uint64_t totalUs = 0;
+    // the longest
+    uint64_t worstUs = 0;
+    // what OnlyFramesSlowerThan was given
+    uint64_t slowerThanUs = 0;
+};
+
+/// The frames' lengths since the last call; then starts again.
+DEKI_RENDERING_API FrameTimes TakeFrameTimes();
+
+/// One of the slowest frames kept, and what cost the most in it.
+struct SlowFrame
+{
+    struct Part
+    {
+        // the object's path
+        std::string path;
+        // its component's short name, or the pass's
+        const char* type = nullptr;
+        // finding its changes, making and drawing its pixels
+        uint64_t us = 0;
+    };
+    // how long the frame took
+    uint64_t us = 0;
+    // when it ended, from when measuring began (or the last TakeSlowFrames)
+    uint64_t atUs = 0;
+    // its most expensive objects, most first
+    std::vector<Part> parts;
+};
+
+/// The slowest few frames kept since the last call, slowest first; then
+/// starts again.
+DEKI_RENDERING_API std::vector<SlowFrame> TakeSlowFrames();
+
+/// A number a developer wants beside the times: how often something
+/// happened (a cache missed, a table was built), by a name of their own.
+/// Counts of the same name are added together.
+/// Counted only while the profiler is on, from the thread that draws the
+/// frame, and of the frames kept.
+DEKI_RENDERING_API void Count(const char* name, uint64_t amount = 1);
+
+struct CounterEntry
+{
+    std::string name;
+    uint64_t count = 0;
+};
+
+/// The counters since the last call, by name; then starts again. Over the
+/// frames Take counts: call it before Take.
+DEKI_RENDERING_API std::vector<CounterEntry> TakeCounters();
 
 /// Time per blitter path (QuadBlit's fast loops and its generic pipeline):
 /// which paths a game's frames go through, and what each costs a pixel.

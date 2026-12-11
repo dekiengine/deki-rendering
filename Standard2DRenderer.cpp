@@ -27,6 +27,11 @@
 namespace DekiRendering
 {
 
+namespace
+{
+void SubtractRect(const Deki::Rect& a, const Deki::Rect& b, std::vector<Deki::Rect>& out);
+}
+
 // Registers this renderer with the renderer registry.
 static struct Standard2DRegistrar
 {
@@ -222,8 +227,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
             Fingerprint k;
             k.Add(static_cast<uint32_t>(own));
             k.Add(static_cast<uint32_t>(own >> 32));
-            k.Add(static_cast<uint32_t>(measured->alphaMode) | (static_cast<uint32_t>(measured->pixelSnap) << 8) |
-                  (static_cast<uint32_t>(measured->ignoreClip) << 9));
+            k.Add(static_cast<uint32_t>(measured->alphaMode) | (static_cast<uint32_t>(measured->ignoreClip) << 9));
             drawKey = k.Value();
         }
     }
@@ -308,6 +312,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 e->extentW = extentW;
                 e->extentH = extentH;
                 e->contentKnown = false;
+                e->still = false;
             }
         }
         if (g.hasExtents)
@@ -316,7 +321,8 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
         }
         g.valid = true;
     }
-    const Deki::WorldTransform& wt = g.wt;
+    // its turn may be changed below, for this draw
+    Deki::WorldTransform wt = g.wt;
 
     // Clip: push a clip rect if the object has an IClipProvider.
     if (item.clip)
@@ -332,6 +338,18 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
     if (renderer)
     {
         const bool measuring = m_PlanMode == PlanMode::Measuring;
+        // The clip it is measured under, for MeasureStill.
+        const bool clipOnAtStart = measuring && QuadBlit::IsClipEnabled();
+        const QuadBlit::ClipRect clipAtStart = measuring ? QuadBlit::GetCurrentClipRect() : QuadBlit::ClipRect{};
+        if (measuring && kept && geo && MeasureStill(*kept, *record, g, renderer, clipOnAtStart, clipAtStart))
+        {
+            return;
+        }
+        if (measuring && kept)
+        {
+            // measured whole below, and kept again if it gets to the end
+            kept->still = false;
+        }
         const uint32_t drawIndex = measuring ? m_DrawIndex++ : 0;
         const bool useOrderedDither = (renderer->alphaMode == AlphaMode::OrderedDither);
 
@@ -415,8 +433,19 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
         // blits that. Content handed over with ownsPixels is freed after its
         // blit, so it is produced again for each strip.
         // The same content as measured last time, at the same scale and turn.
-        const bool sameShape = kept && kept->contentKnown && kept->scaleX == wt.scaleX && kept->scaleY == wt.scaleY &&
-                               kept->rotation == wt.rotation;
+        // The camera's Pixel Snap off: drawn where it is between pixels (below). Within
+        // kPart of a whole pixel it is on that pixel, and drawn as any other.
+        // Turned, or apart from the pixels, what it writes is measured each
+        // frame, not taken as last time.
+        constexpr float kPart = 1.0f / 64.0f;
+        const bool snapOff = !cam.Snaps();
+        const float wholeX = std::floor(g.screenX + kPart), wholeY = std::floor(g.screenY + kPart);
+        const float partX = g.screenX - wholeX > kPart ? g.screenX - wholeX : 0.0f;
+        const float partY = g.screenY - wholeY > kPart ? g.screenY - wholeY : 0.0f;
+        const bool apart = snapOff && (partX != 0.0f || partY != 0.0f);
+        const bool betweenPixels = snapOff && (apart || wt.rotation != 0.0f);
+        const bool sameShape = !betweenPixels && kept && kept->contentKnown && kept->scaleX == wt.scaleX &&
+                               kept->scaleY == wt.scaleY && kept->rotation == wt.rotation;
         if (sameShape && geo && ctx.contentFrame != 0 && !g.contentKnown)
         {
             g.contentAt = static_cast<int32_t>(record->reuseSlot);  // where it is kept: not copied
@@ -510,24 +539,46 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
             const float drawScaleX = wt.scaleX * worldToScreen * invSourcePPM;
             const float drawScaleY = wt.scaleY * worldToScreen * invSourcePPM;
 
-            // Pixel Perfect: snap to the camera's pixel grid, whatever the
-            // renderer's own setting. Otherwise:
-            // pixelSnap true: round to the nearest pixel (sharp sprite art).
-            // pixelSnap false: truncate, so sub-pixel motion accumulates and
-            // continuous movement looks smoother (there is no bilinear yet).
+            // Pixel Perfect: snap to the camera's pixel grid. Otherwise the
+            // camera's Pixel Snap rounds to the nearest pixel, or off leaves
+            // it between pixels (snapOff, below).
             if (cam.snapStep > 0)
             {
                 fScreenX = cam.SnapX(fScreenX);
                 fScreenY = cam.SnapY(fScreenY);
             }
             const int32_t intScreenX =
-                ((renderer->pixelSnap || cam.snapStep > 0) ? static_cast<int32_t>(std::lround(fScreenX))
-                                                           : static_cast<int32_t>(fScreenX)) -
-                viewLeft;
+                (snapOff ? static_cast<int32_t>(wholeX) : static_cast<int32_t>(std::lround(fScreenX))) - viewLeft;
             const int32_t intScreenY =
-                ((renderer->pixelSnap || cam.snapStep > 0) ? static_cast<int32_t>(std::lround(fScreenY))
-                                                           : static_cast<int32_t>(fScreenY)) -
-                viewTop;
+                (snapOff ? static_cast<int32_t>(wholeY) : static_cast<int32_t>(std::lround(fScreenY))) - viewTop;
+
+            // Between pixels: the part of a pixel left over moves the pivot,
+            // in the picture's own turned axes, so the turned blit reads the
+            // source that much further on. A picture not turned takes the
+            // turned blit too, with a turn too small to turn anything: the
+            // blits for unturned pictures place them on whole pixels. Only a
+            // filtered one: a picture read by its nearest pixel would be
+            // drawn the same, more slowly.
+            if (betweenPixels)
+            {
+                const float destW = static_cast<float>(QuadBlit::DrawnWidth(source)) * drawScaleX;
+                const float destH = static_cast<float>(QuadBlit::DrawnHeight(source)) * drawScaleY;
+                if (wt.rotation == 0.0f && apart && source.filter != Deki::TextureFilter::Point && destW > 0.0f &&
+                    destH > 0.0f)
+                {
+                    wt.rotation = 1e-30f;
+                    // From where it is drawn on a whole pixel: the pivot on
+                    // a whole pixel of it, as the unturned blits take it.
+                    pivotX = std::floor(destW * pivotX) / destW;
+                    pivotY = std::floor(destH * pivotY) / destH;
+                }
+                if (wt.rotation != 0.0f && destW > 0.0f && destH > 0.0f)
+                {
+                    const float c = std::cos(wt.rotation), sn = std::sin(wt.rotation);
+                    pivotX -= (partX * c - partY * sn) / destW;
+                    pivotY -= (partX * sn + partY * c) / destH;
+                }
+            }
 
             // Under the light, the first draw: when it covers everything
             // drawn opaquely, none of the clear colour can show, and the
@@ -545,6 +596,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
             // Recording a frame's first strip: does this draw cover the whole
             // view? (Content handed over with ownsPixels is produced again in
             // each strip, so it may not be the same there.)
+            int8_t coversAsked = -1;
             if (BuildingPlan() && !m_PlanCovers && ctx.buffer == m_FrameBuffer && !source.ownsPixels)
             {
                 const int32_t viewWidth = ctx.viewWidth > 0 ? ctx.viewWidth : ctx.width;
@@ -552,6 +604,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 m_PlanCovers = QuadBlit::CoversRect(source, intScreenX, intScreenY, drawScaleX, drawScaleY, wt.rotation,
                                                     pivotX, pivotY, tintA, -viewLeft, -viewTop, viewWidth - viewLeft,
                                                     viewHeight - viewTop);
+                coversAsked = m_PlanCovers ? 1 : 0;
             }
 
             // What it writes, for the frame's other strips (their content is
@@ -626,6 +679,35 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                     area = Deki::Rect{};
                 }
 
+                // Where it writes the same whole pixels over anything (opaque,
+                // 1:1, no alpha tint): what is drawn there before it is only
+                // drawn over, and the frame's parts leave it out.
+                g.drawIndex = drawIndex;
+                Deki::Rect occluder{};
+                // Pictures only, whose rect is found once: a mask or text
+                // made again (a new revision) would be walked every frame.
+                if (tintA == 255 && drawScaleX == 1.0f && drawScaleY == 1.0f && wt.rotation == 0.0f &&
+                    !useOrderedDither && !area.Empty() && ctx.buffer == m_FrameBuffer && source.bytesPerPixel > 1)
+                {
+                    Deki::Rect inside;
+                    int32_t blitL = 0, blitT = 0, blitR = 0, blitB = 0;
+                    if (OpaqueInteriorOf(source, inside) &&
+                        QuadBlit::BlitArea(source, intScreenX, intScreenY, 1.0f, 1.0f, 0.0f, pivotX, pivotY, blitL,
+                                           blitT, blitR, blitB))
+                    {
+                        const Deki::Rect cover{
+                            std::max(area.left, blitL + inside.left), std::max(area.top, blitT + inside.top),
+                            std::min(area.right, blitL + inside.right), std::min(area.bottom, blitT + inside.bottom)
+                        };
+                        // A sliver saves less than it costs to cut around.
+                        if (cover.right - cover.left >= 8 && cover.bottom - cover.top >= 4)
+                        {
+                            m_Occluders.push_back(Occluder{ cover, drawIndex });
+                            occluder = cover;
+                        }
+                    }
+                }
+
                 // Everything that decides the pixels, field by field (no
                 // padding bytes). A component that cannot say when its pixels
                 // change in place gets a signature no other frame repeats.
@@ -651,7 +733,8 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                             (static_cast<uint32_t>(source.hasChromaKey) << 2) |
                             (static_cast<uint32_t>(source.flipH) << 3) | (static_cast<uint32_t>(source.flipV) << 4) |
                             (static_cast<uint32_t>(source.flipD) << 5) |
-                            (static_cast<uint32_t>(useOrderedDither) << 6));
+                            (static_cast<uint32_t>(useOrderedDither) << 6) |
+                            (static_cast<uint32_t>(source.filter) << 8));
                     sig.Add(static_cast<uint32_t>(source.keyR) | (static_cast<uint32_t>(source.keyG) << 8) |
                             (static_cast<uint32_t>(source.keyB) << 16));
                     sig.Add(source.stretchWidth);
@@ -719,6 +802,34 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                     }
                 }
                 NoteDraw(renderer, sig.Value(), area, reach, onScreen.Value(), pin, drawIndex, record);
+                // Kept for MeasureStill: the content and its area are kept,
+                // and nothing of this measure depended on the scroll.
+                if (keyed && record->reuseSlot != 0 && m_ScrollX == 0 && m_ScrollY == 0 && g.contentKnown &&
+                    g.contentAt == static_cast<int32_t>(record->reuseSlot) && g.areaKnown && !g.areaRough)
+                {
+                    ReuseEntry& e = m_Reuse[record->reuseSlot - 1];
+                    if (e.valid && e.contentKnown)
+                    {
+                        e.still = true;
+                        e.stillClipOn = clipOnAtStart;
+                        e.stillClip = clipAtStart;
+                        e.stillCovers = coversAsked;
+                        e.stillOccludes = !occluder.Empty();
+                        e.stillCover = occluder;
+                        e.stillX = g.screenX;
+                        e.stillY = g.screenY;
+                        e.stillOriginX = m_ScrollOriginX;
+                        e.stillOriginY = m_ScrollOriginY;
+                        e.stillArea = area;
+                        e.stillReach = reach;
+                        e.stillAreaLeft = g.areaLeft;
+                        e.stillAreaTop = g.areaTop;
+                        e.stillAreaRight = g.areaRight;
+                        e.stillAreaBottom = g.areaBottom;
+                        e.stillSignature = sig.Value();
+                        e.stillScreenSignature = onScreen.Value();
+                    }
+                }
                 if (renderer->ignoreClip)
                 {
                     QuadBlit::SetClipEnabled(wasClipEnabled);
@@ -750,12 +861,43 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 !m_SinkFrame && drawScaleX == 1.0f && drawScaleY == 1.0f && wt.rotation == 0.0f &&
                 QuadBlit::BlitArea(source, intScreenX, intScreenY, drawScaleX, drawScaleY, wt.rotation, pivotX, pivotY,
                                    blitLeft, blitTop, blitRight, blitBottom);
-            if (!unscaled ||
-                !BlitUnscaled(source, ctx, blitLeft, blitTop, tintR, tintG, tintB, tintA, useOrderedDither))
+            auto blit = [&]()
             {
-                QuadBlit::Blit(source, ctx.buffer, ctx.width, ctx.height, ctx.format, intScreenX, intScreenY,
-                               drawScaleX, drawScaleY, wt.rotation, pivotX, pivotY, tintR, tintG, tintB, tintA,
-                               useOrderedDither);
+                if (!unscaled ||
+                    !BlitUnscaled(source, ctx, blitLeft, blitTop, tintR, tintG, tintB, tintA, useOrderedDither))
+                {
+                    QuadBlit::Blit(source, ctx.buffer, ctx.width, ctx.height, ctx.format, intScreenX, intScreenY,
+                                   drawScaleX, drawScaleY, wt.rotation, pivotX, pivotY, tintR, tintG, tintB, tintA,
+                                   useOrderedDither);
+                }
+            };
+            if (geo && UncoveredPieces(*geo, ctx))
+            {
+                // Only what a later draw does not cover, each piece within
+                // the target limit as it was.
+                const QuadBlit::ClipRect limit = QuadBlit::GetTargetLimit();
+                for (const Deki::Rect& r : m_OccPieces)
+                {
+                    const QuadBlit::ClipRect piece{ std::max(r.left, limit.left), std::max(r.top, limit.top),
+                                                    std::min(r.right, limit.right), std::min(r.bottom, limit.bottom) };
+                    if (piece.left < piece.right && piece.top < piece.bottom)
+                    {
+                        QuadBlit::SetTargetLimit(piece.left, piece.top, piece.right, piece.bottom);
+                        blit();
+                    }
+                }
+                if (limit.IsSet())
+                {
+                    QuadBlit::SetTargetLimit(limit.left, limit.top, limit.right, limit.bottom);
+                }
+                else
+                {
+                    QuadBlit::ClearTargetLimit();
+                }
+            }
+            else
+            {
+                blit();
             }
             if (profiling)
             {
@@ -971,6 +1113,27 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
         {
             FindPlanAreas();
         }
+        // What later draws cover in this part (a light, a sink or a capture
+        // draws each object as it is: none).
+        m_PartOccluders.clear();
+        if (!m_Occluders.empty() && !m_Lighting.On() && !m_SinkFrame && !FrameDebug::Capturing() &&
+            frameCtx.buffer == m_FrameBuffer)
+        {
+            const Deki::Rect local =
+                frameCtx.redraw.Empty() ? Deki::Rect{ 0, 0, frameCtx.width, frameCtx.height } : frameCtx.redraw;
+            m_PartRect = Deki::Rect{ local.left + frameCtx.viewLeft, local.top + frameCtx.viewTop,
+                                     local.right + frameCtx.viewLeft, local.bottom + frameCtx.viewTop };
+            for (const Occluder& o : m_Occluders)
+            {
+                const Deki::Rect cut{ std::max(o.rect.left, m_PartRect.left), std::max(o.rect.top, m_PartRect.top),
+                                      std::min(o.rect.right, m_PartRect.right),
+                                      std::min(o.rect.bottom, m_PartRect.bottom) };
+                if (cut.left < cut.right && cut.top < cut.bottom)
+                {
+                    m_PartOccluders.push_back(Occluder{ cut, o.drawIndex });
+                }
+            }
+        }
         // An object that draws nothing in this part is passed over from the
         // short list, unless a light is still to come: that is cast before
         // the first object above it, drawn here or not.
@@ -1006,6 +1169,9 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
         // The first strip of a frame records it for the others: the roots
         // first, each object's children after it as they are reached.
         m_PlanMode = ctx.contentFrame != 0 ? PlanMode::Recording : PlanMode::Off;
+        // measured for another walk
+        m_Occluders.clear();
+        m_PartOccluders.clear();
         m_Plan.clear();
         m_PlanAreas.clear();
         m_PlanContent.clear();
@@ -1144,7 +1310,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     m_ScrollY = 0;
     const bool sameView = m_HaveRecords && viewWidth == m_RecordViewWidth && viewHeight == m_RecordViewHeight &&
                           sceneSerial == m_RecordScene && cam.ppm == was.ppm && cam.halfW == was.halfW &&
-                          cam.halfH == was.halfH && cam.snapStep == was.snapStep;
+                          cam.halfH == was.halfH && cam.snapStep == was.snapStep && cam.noSnap == was.noSnap;
     const bool moved = cam.camX != was.camX || cam.camY != was.camY;
     bool scroll = false;
     if (sameView && moved && ctx.scrollable)
@@ -1261,6 +1427,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     m_PlanAreas.clear();
     m_PlanContent.clear();
     m_PlanCovers = false;
+    m_Occluders.clear();
     for (const SortItem& item : roots)
     {
         PlanEntry entry;
@@ -1470,6 +1637,56 @@ Deki::Rect Flipped(const QuadBlit::Source& source, const Deki::Rect& r)
 }
 }  // namespace
 
+bool Standard2DRenderer::MeasureStill(ReuseEntry& e, DrawRecord& record, BuiltinGeometry& g,
+                                      const RendererComponent* renderer, bool clipOn, const QuadBlit::ClipRect& clip)
+{
+    // A frame taken apart measures everything whole; a lit frame decides on
+    // its first draw; and a scroll moves what lies where. A profiled frame
+    // is measured as any other, so its times are the game's own.
+    if (!e.still || !e.valid || !e.contentKnown || m_ScrollX != 0 || m_ScrollY != 0 ||
+        m_LitInto == LitInto::Layer || FrameDebug::Capturing())
+    {
+        return false;
+    }
+    if (e.scaleX != g.wt.scaleX || e.scaleY != g.wt.scaleY || e.rotation != g.wt.rotation || e.stillX != g.screenX ||
+        e.stillY != g.screenY || e.stillOriginX != m_ScrollOriginX || e.stillOriginY != m_ScrollOriginY)
+    {
+        return false;
+    }
+    if (clipOn != e.stillClipOn ||
+        (clipOn && (clip.left != e.stillClip.left || clip.top != e.stillClip.top || clip.right != e.stillClip.right ||
+                    clip.bottom != e.stillClip.bottom)))
+    {
+        return false;
+    }
+    // Whether it covers the whole view is asked until a draw does.
+    if (!m_PlanCovers)
+    {
+        if (e.stillCovers < 0)
+        {
+            return false;
+        }
+        m_PlanCovers = e.stillCovers == 1;
+    }
+    const uint32_t drawIndex = m_DrawIndex++;
+    g.areaKnown = true;
+    g.areaRough = false;
+    g.areaLeft = e.stillAreaLeft;
+    g.areaTop = e.stillAreaTop;
+    g.areaRight = e.stillAreaRight;
+    g.areaBottom = e.stillAreaBottom;
+    g.contentKnown = true;
+    g.contentAt = static_cast<int32_t>(record.reuseSlot);
+    g.drawIndex = drawIndex;
+    if (e.stillOccludes)
+    {
+        m_Occluders.push_back(Occluder{ e.stillCover, drawIndex });
+    }
+    NoteDraw(renderer, e.stillSignature, e.stillArea, e.stillReach, e.stillScreenSignature, Deki::Rect{}, drawIndex,
+             &record);
+    return true;
+}
+
 Standard2DRenderer::~Standard2DRenderer()
 {
     Deki::Memory::Free(m_SourceFacts);  // trivially destructible entries
@@ -1564,25 +1781,43 @@ Standard2DRenderer::SourceFacts* Standard2DRenderer::FactsOf(const QuadBlit::Sou
     // a sprite and a frame at its first pixel) would otherwise push each
     // other out every frame, and what is kept is a walk of the pixels to
     // find again.
+    // Placed by where the pixels are, not their revision: pixels made again
+    // in place (a shape's mask every frame its arc turns) then take the
+    // place their last revision had. Placed by revision too, each one took
+    // a new place and left the old behind, until the table was full of
+    // revisions long gone and pushed out the pictures' facts, found again
+    // by a walk of their pixels.
     uint32_t h = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(source.pixels)) * 2654435761u;
-    h ^= source.revision * 0x9E3779B1u;
     h ^= h >> 15;
     const int32_t stride = source.stride > 0 ? source.stride : source.width * source.bytesPerPixel;
     SourceFacts* empty = nullptr;
+    SourceFacts* stale = nullptr;
     for (uint32_t probe = 0; probe < kSourceFactWays; ++probe)
     {
         SourceFacts& f = m_SourceFacts[(h + probe) % kSourceFacts];
-        if (f.pixels == source.pixels && f.revision == source.revision && f.width == source.width &&
-            f.height == source.height && f.stride == stride)
+        if (f.pixels == source.pixels && f.width == source.width && f.height == source.height && f.stride == stride)
         {
-            return &f;
+            if (f.revision == source.revision)
+            {
+                return &f;
+            }
+            // the same pixels before they were made again
+            stale = &f;
+        }
+        else if (f.pixels == source.pixels && f.revision != source.revision && !stale)
+        {
+            // The same place made again at another size (a bar's mask as it
+            // grows): gone too, and taken before a picture's place is.
+            stale = &f;
         }
         if (!f.pixels && !empty)
         {
             empty = &f;
         }
     }
-    SourceFacts& f = empty ? *empty : m_SourceFacts[(h + (m_SourceFactTurn++ % kSourceFactWays)) % kSourceFacts];
+    SourceFacts& f = stale   ? *stale
+                     : empty ? *empty
+                             : m_SourceFacts[(h + (m_SourceFactTurn++ % kSourceFactWays)) % kSourceFacts];
     f = SourceFacts{};
     f.pixels = source.pixels;
     f.revision = source.revision;
@@ -2034,33 +2269,126 @@ bool Standard2DRenderer::ScrolledBy(int32_t& dx, int32_t& dy) const
 
 Deki::Rect Standard2DRenderer::PlanAreaOf(const PlanEntry& entry) const
 {
-    // The pixels of the view the object can draw in, or everywhere when that
-    // takes more than its own renderer's area to know: a clip, children, a
-    // render pass that wants it, an area not yet found.
+    // The pixels of the view the object and its children can draw in, or
+    // everywhere when that takes more than their renderers' areas to know:
+    // a clip, a render pass that wants it, an area not yet found. A group
+    // none of whose children draws in a strip is then passed over whole,
+    // rather than set up and each child asked.
+    const Deki::Rect everywhere{ INT32_MIN, INT32_MIN, INT32_MAX, INT32_MAX };
     const bool plain = m_PrePasses.empty() && m_PostPasses.empty() && m_ExecPasses.size() <= 32;
     const uint32_t passBits = m_ExecPasses.size() >= 32 ? 0xFFFFFFFFu : ((1u << m_ExecPasses.size()) - 1u);
-    if (plain && entry.childCount == 0 && !entry.item.clip && (entry.execPasses & passBits) == 0)
+    if (!plain || entry.item.clip || (entry.execPasses & passBits) != 0)
+    {
+        return everywhere;
+    }
+    Deki::Rect area{};
+    if (entry.item.renderer)
     {
         const BuiltinGeometry& g = entry.geo;
-        if (!entry.item.renderer)
+        if (!g.areaKnown)
         {
-            return Deki::Rect{};
+            return everywhere;
         }
-        if (g.areaKnown)
-        {
-            return Deki::Rect{ g.areaLeft, g.areaTop, g.areaRight, g.areaBottom };
-        }
+        area = Deki::Rect{ g.areaLeft, g.areaTop, g.areaRight, g.areaBottom };
     }
-    return Deki::Rect{ INT32_MIN, INT32_MIN, INT32_MAX, INT32_MAX };
+    if (entry.childCount == 0)
+    {
+        return area;
+    }
+    // Its children's, found before its own: they come after it in the plan.
+    if (static_cast<size_t>(entry.firstChild) + entry.childCount > m_PlanAreas.size())
+    {
+        return everywhere;
+    }
+    for (uint32_t i = 0; i < entry.childCount; i++)
+    {
+        const Deki::Rect& child = m_PlanAreas[entry.firstChild + i];
+        if (child.left >= child.right || child.top >= child.bottom)
+        {
+            // draws nothing
+            continue;
+        }
+        if (child.left == INT32_MIN)
+        {
+            return everywhere;
+        }
+        if (area.left >= area.right || area.top >= area.bottom)
+        {
+            area = child;
+            continue;
+        }
+        area.left = std::min(area.left, child.left);
+        area.top = std::min(area.top, child.top);
+        area.right = std::max(area.right, child.right);
+        area.bottom = std::max(area.bottom, child.bottom);
+    }
+    return area;
 }
 
 void Standard2DRenderer::FindPlanAreas()
 {
     m_PlanAreas.resize(m_Plan.size());
-    for (size_t i = 0; i < m_Plan.size(); i++)
+    // From the last: an object's children come after it.
+    for (size_t i = m_Plan.size(); i-- > 0;)
     {
         m_PlanAreas[i] = PlanAreaOf(m_Plan[i]);
     }
+}
+
+bool Standard2DRenderer::UncoveredPieces(const BuiltinGeometry& g, const RenderContext& ctx)
+{
+    if (m_PartOccluders.empty() || m_PlanMode != PlanMode::Replaying || !g.areaKnown || ctx.buffer != m_FrameBuffer)
+    {
+        return false;
+    }
+    // What it writes in the part, in the view's pixels.
+    const Deki::Rect mine{ std::max(g.areaLeft, m_PartRect.left), std::max(g.areaTop, m_PartRect.top),
+                           std::min(g.areaRight, m_PartRect.right), std::min(g.areaBottom, m_PartRect.bottom) };
+    if (mine.left >= mine.right || mine.top >= mine.bottom)
+    {
+        return false;
+    }
+    // A few pieces at most: each is a blit of its own.
+    constexpr size_t kMostPieces = 12;
+    m_OccPieces.clear();
+    m_OccPieces.push_back(mine);
+    bool covered = false;
+    for (const Occluder& o : m_PartOccluders)
+    {
+        if (o.drawIndex <= g.drawIndex || o.rect.right <= mine.left || o.rect.left >= mine.right ||
+            o.rect.bottom <= mine.top || o.rect.top >= mine.bottom)
+        {
+            continue;
+        }
+        covered = true;
+        m_OccNext.clear();
+        for (const Deki::Rect& piece : m_OccPieces)
+        {
+            SubtractRect(piece, o.rect, m_OccNext);
+        }
+        m_OccPieces.swap(m_OccNext);
+        if (m_OccPieces.empty())
+        {
+            // all of it drawn over
+            return true;
+        }
+        if (m_OccPieces.size() > kMostPieces)
+        {
+            return false;
+        }
+    }
+    if (!covered)
+    {
+        return false;
+    }
+    for (Deki::Rect& r : m_OccPieces)
+    {
+        r.left -= ctx.viewLeft;
+        r.right -= ctx.viewLeft;
+        r.top -= ctx.viewTop;
+        r.bottom -= ctx.viewTop;
+    }
+    return true;
 }
 
 bool Standard2DRenderer::OutsidePart(const Deki::Rect& area, const RenderContext& ctx)

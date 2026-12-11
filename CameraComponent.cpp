@@ -86,6 +86,7 @@ FrameCamera CameraComponent::CaptureFrameCamera(int screenWidth, int screenHeigh
         fc.halfH = std::floor(fc.halfH);
         fc.snapStep = std::max<int32_t>(1, static_cast<int32_t>(std::lround(fc.ppm / grid)));
     }
+    fc.noSnap = !pixelSnap && fc.snapStep == 0;
     fc.valid = fc.ppm > 0.0f;
     return fc;
 }

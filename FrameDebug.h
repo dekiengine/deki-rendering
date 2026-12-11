@@ -18,7 +18,8 @@
 // so it stays on that frame; taking another while paused draws one more.
 //
 // A development build (DEKI_DEVELOPMENT) keeps it in the game too, and the
-// editor takes the device's frames over FrameDebugLink.h. In any other game
+// editor takes the device's frames over FrameDebugLink.h, or a board's over
+// its serial port, sent as they are taken (StreamTo). In any other game
 // none of this is built: Capturing() is false and the rest does nothing.
 
 #if defined(DEKI_EDITOR) || defined(DEKI_DEVELOPMENT)
@@ -143,6 +144,27 @@ DEKI_RENDERING_API std::string PathOf(const Deki::Object* object);
 DEKI_RENDERING_API void Pack(const Capture& capture, std::vector<uint8_t>& out);
 DEKI_RENDERING_API bool Unpack(const uint8_t* bytes, size_t size, Capture& out);
 
+/// Where a frame taken goes as it is taken, for a device that cannot keep
+/// it whole or wait to send it (a board on a serial port): each picture and
+/// step is handed on as bytes as soon as it is known, its pixels compressed,
+/// and nothing of it is kept (TakeCapture has nothing). `end` is true on the
+/// last piece, once the frame is done. UnpackStream reads the bytes back.
+using StreamSink = void (*)(const uint8_t* bytes, size_t size, bool end, void* user);
+/// Sends the frames taken from now on to `sink`; null keeps them again.
+DEKI_RENDERING_API void StreamTo(StreamSink sink, void* user);
+/// A frame StreamTo sent, all its bytes in order. False when they are not
+/// one or are cut short.
+DEKI_RENDERING_API bool UnpackStream(const uint8_t* bytes, size_t size, Capture& out);
+
+/// Pixels compressed without loss, as a stream carries them: `width` x
+/// `height` RGBA8 pixels, rows `stride` pixels apart, appended to `out`.
+/// DecodePixels reads `width` x `height` of them into `out` (RGBA8, rows
+/// packed), and says how many bytes it read; 0 when they are cut short.
+DEKI_RENDERING_API void EncodePixels(const uint8_t* rgba, int32_t width, int32_t height, size_t stride,
+                                     std::vector<uint8_t>& out);
+DEKI_RENDERING_API size_t DecodePixels(const uint8_t* bytes, size_t size, int32_t width, int32_t height,
+                                       std::vector<uint8_t>& out);
+
 #else
 
 inline void Request()
@@ -178,6 +200,10 @@ inline void AddStepRgba(const char*, const uint8_t*, int32_t, int32_t, const cha
 {
 }
 inline void TimeLastStep(float, std::vector<DrawCall> = {})
+{
+}
+using StreamSink = void (*)(const uint8_t* bytes, size_t size, bool end, void* user);
+inline void StreamTo(StreamSink, void*)
 {
 }
 

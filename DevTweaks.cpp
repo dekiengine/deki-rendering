@@ -144,6 +144,9 @@ Result Apply(const std::string& line, std::string& said)
                         : "the frame rate aimed for is " + std::to_string(fps);
         return Result::Done;
     }
+    // move, turn and where need the third axis: a build without it (a 2D
+    // board's) has no z or rotation about x and y to set or say.
+#ifdef DEKI_TRANSFORM_3D
     // move <path> x y z: puts the object there in the world.
     if (word == "move" && words == 5)
     {
@@ -193,6 +196,8 @@ Result Apply(const std::string& line, std::string& said)
         said = text;
         return Result::Done;
     }
+// DEKI_TRANSFORM_3D
+#endif
     const bool hide = word == "hide";
     const bool show = word == "show";
     const bool set = word == "set" && words == 5;

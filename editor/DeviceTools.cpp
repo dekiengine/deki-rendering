@@ -12,6 +12,7 @@
 #include <deki-editor/ShellCommand.h>
 #include "../FrameDebug.h"
 #include "../FrameDebugLink.h"
+#include "SerialFrame.h"
 
 #include <nlohmann/json.hpp>
 
@@ -423,12 +424,17 @@ public:
         return "Take one frame of a game running on a device (a development build) apart, as the Frame Debugger "
                "does: its steps, each with what the GPU took for its draws (each draw timed alone, which shows "
                "what a draw costs, not what removing it saves) and the CPU for the 2D, the costliest first, with "
-               "their draw calls. The game pauses on the frame and goes on after. Pictures are left out.";
+               "their draw calls. The game pauses on the frame and goes on after. Pictures are left out. A board "
+               "on a serial port (an ESP32, port COM7 or /dev/ttyACM0) draws the frame whole for it, strips or "
+               "not, and its CPU times are the board's own; it sends the frame at `baud`, a few seconds to a "
+               "minute for a big screen. Close the Serial Monitor first if it has the port open.";
     }
     const char* GetInputSchema() const override
     {
         return R"JSON({"type":"object","properties":{
 "device":{"type":"string","description":"user@host; default: the Frame Debugger's device"},
+"port":{"type":"string","description":"A board's serial port (COM7, /dev/ttyACM0) instead of user@host"},
+"baud":{"type":"integer","description":"With port: the rate the board sends the frame at (default 921600; 0 keeps 115200)"},
 "top":{"type":"integer","description":"Steps and draws listed, the costliest first (default 20)"}}})JSON";
     }
     bool Run(const CliToolContext&, const std::string& argsJson, std::string& resultJson, std::string& error) override
@@ -438,12 +444,36 @@ public:
         {
             args = json::object();
         }
+        FrameDebug::Capture capture;
+        std::string port = args.value("port", std::string());
+        if (port.empty() && SerialFrame::IsPort(DeviceOf(args)))
+        {
+            port = DeviceOf(args);
+        }
+        if (!port.empty())
+        {
+            // A board on a serial port: the frame comes as it is drawn.
+            const int baud = std::clamp(args.value("baud", static_cast<int>(SerialFrame::kFastBaud)), 0, 8000000);
+            const Clock::time_point started = Clock::now();
+            const bool taken = SerialFrame::Take(port, static_cast<unsigned>(baud), 300000, capture, error);
+            std::string ignored;
+            SerialFrame::Continue(port, ignored);
+            if (!taken)
+            {
+                return false;
+            }
+            DescribeFrame(capture, args, resultJson);
+            json result = json::parse(resultJson);
+            result["port"] = port;
+            result["seconds"] = std::chrono::duration<double>(Clock::now() - started).count();
+            resultJson = result.dump();
+            return true;
+        }
         if (!Link().Ensure(DeviceOf(args), error))
         {
             return false;
         }
         FrameDebugLink::Client& client = Link().Client();
-        FrameDebug::Capture capture;
         while (client.TakeCapture(capture))
         {
         }
@@ -469,6 +499,14 @@ public:
             error = "no frame came from the game in time";
             return false;
         }
+        DescribeFrame(capture, args, resultJson);
+        return true;
+    }
+
+private:
+    /// The frame's steps, the costliest first, as JSON.
+    static void DescribeFrame(const FrameDebug::Capture& capture, const json& args, std::string& resultJson)
+    {
         const size_t top = static_cast<size_t>(std::clamp(args.value("top", 20), 1, 500));
         std::vector<const FrameDebug::Step*> steps;
         double gpu = 0.0, cpu = 0.0;
@@ -519,7 +557,6 @@ public:
                            { "complete", !capture.full },
                            { "costliest", listed } }
                          .dump();
-        return true;
     }
 };
 REGISTER_EDITOR(DeviceFrameTool)

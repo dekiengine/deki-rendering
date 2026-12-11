@@ -1,12 +1,16 @@
 // Editor-only translation unit (a firmware build compiles nothing from it).
 #ifdef DEKI_EDITOR
 
-// Render Profiler: what each object in the scene costs to draw, from the
-// Play view or from a board on a serial port. Each row is one renderer (or one
-// render pass on one object): its share of finding what changed, of making and
-// drawing its pixels, and why its area was drawn again, per frame. Above them,
-// for the Play view, what the GPU spent on each stage of the frame
-// (GLGpuTimer.h), where it draws any.
+// Render Profiler: what a game's frames cost to draw, from the Play view or
+// from a board on a serial port. How long the frames took, then four tabs:
+// each object (one renderer, or one render pass on one object: its share of
+// finding what changed, of making and drawing its pixels, and why its area
+// was drawn again, per frame; above them, for the Play view, what the GPU
+// spent on each stage of the frame, GLGpuTimer.h), the kinds of drawing the
+// pixels went through and what each costs a pixel, the slowest frames with
+// what cost the most in each, and the game's own counters
+// (RenderProfiler::Count). "Only slow frames" measures the frames over a
+// length alone: what a fade or a scroll costs in a game otherwise smooth.
 
 #include <deki-editor/DeviceProfile.h>
 #include <deki-editor/EditorTheme.h>
@@ -58,6 +62,56 @@ bool ContainsNoCase(const std::string& text, const std::string& part)
     };
     return lower(text).find(lower(part)) != std::string::npos;
 }
+// What a blitter path does, in plain words: the Drawing tab's first column.
+// The path's own name stays beside it, for whoever looks it up in the code.
+struct PathWords
+{
+    const char* path;
+    const char* words;
+};
+constexpr PathWords kPathWords[] = {
+    { "CopyRows", TrMark("Opaque picture, copied as it is") },
+    { "CopyDma", TrMark("Opaque picture, copied by the chip's hardware") },
+    { "ChromaSpans", TrMark("Picture with one colour left out") },
+    { "BlendSpans", TrMark("Picture with soft edges") },
+    { "TintRows", TrMark("Picture drawn in a colour") },
+    { "TintRowsFaded", TrMark("Picture drawn partly see-through (a fade)") },
+    { "BlendHardware", TrMark("Picture drawn partly see-through by the chip's hardware") },
+    { "TintScaledRows", TrMark("Resized picture") },
+    { "ExpandRows", TrMark("Picture in another pixel format") },
+    { "Rows565A8", TrMark("Picture drawn into a see-through layer") },
+    { "GenericScaledPlain", TrMark("Resized picture, the slow general way") },
+    { "GenericScaled", TrMark("Resized picture with effects, the slow general way") },
+    { "GenericRotated", TrMark("Rotated picture, the slow general way") },
+    { "AlphaRows", TrMark("Text and shapes") },
+    { "StretchRows", TrMark("One row or column stretched (a gradient, a bar)") },
+    { "TintRotatedRows", TrMark("Rotated picture") },
+    { "SmoothRotatedRows", TrMark("Rotated picture, smoothed") },
+    { "RunRows", TrMark("Picture with see-through parts") },
+    { "RunRowsTinted", TrMark("Picture with see-through parts, in a colour") },
+    { "RunRowsFaded", TrMark("Picture with see-through parts, partly see-through (a fade)") },
+    { "WholeScaleRows", TrMark("Picture enlarged a whole number of times") },
+    { "RepeatRows", TrMark("Picture repeated over an area") },
+};
+
+const char* WordsFor(const std::string& path)
+{
+    for (const PathWords& w : kPathWords)
+    {
+        if (path == w.path)
+        {
+            return Tr(w.words);
+        }
+    }
+    return path.c_str();
+}
+
+// The last part of an object's path: its own name.
+std::string LeafOf(const std::string& path)
+{
+    const size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
 }  // namespace
 
 class RenderProfilerWindow : public EditorWindow
@@ -73,6 +127,7 @@ public:
             RenderProfiler::Enable(&SteadyMicros);
             m_EnabledHere = true;
         }
+        ApplySlowFrames();
         m_Ports = EnumerateSerialPorts();
         if (m_Port.empty() && !m_Ports.empty())
         {
@@ -82,6 +137,7 @@ public:
 
     void OnClose() override
     {
+        RenderProfiler::OnlyFramesSlowerThan(0);
         if (m_EnabledHere)
         {
             RenderProfiler::Enable(nullptr);
@@ -108,12 +164,29 @@ public:
             m_Gpu.push_back({ g.name, gpuFrames > 0 ? g.us / 1000.0 / gpuFrames : 0.0 });
         }
         uint32_t frames = 0;
-        RenderProfiler::TakePaths();
+        const std::vector<RenderProfiler::PathEntry> paths = RenderProfiler::TakePaths();
         std::vector<RenderProfiler::ObjectEntry> objects = RenderProfiler::TakeObjects();
+        const std::vector<RenderProfiler::CounterEntry> counters = RenderProfiler::TakeCounters();
+        const std::vector<RenderProfiler::SlowFrame> slow = RenderProfiler::TakeSlowFrames();
+        const RenderProfiler::FrameTimes times = RenderProfiler::TakeFrameTimes();
         RenderProfiler::Take(frames);
+        if (times.frames > 0)
+        {
+            m_Times.known = true;
+            m_Times.seen = times.frames;
+            m_Times.averageMs = times.totalUs / 1000.0 / times.frames;
+            m_Times.worstMs = times.worstUs / 1000.0;
+            m_Times.slowerThanMs = times.slowerThanUs / 1000.0;
+        }
         if (frames == 0)
         {
-            return;  // nothing drawn: keep the last numbers
+            // Nothing drawn, or no frame slow enough: keep the last numbers,
+            // but say how many frames they are of.
+            if (times.slowerThanUs > 0)
+            {
+                m_Frames = 0;
+            }
+            return;
         }
         const double per = 1.0 / frames;
         m_Rows.clear();
@@ -134,6 +207,33 @@ public:
             }
             m_Rows.push_back(std::move(r));
         }
+        m_Paths.clear();
+        for (const RenderProfiler::PathEntry& p : paths)
+        {
+            m_Paths.push_back({ p.name ? p.name : "?", p.pixels * per, p.us * per,
+                                p.pixels ? 1000.0 * static_cast<double>(p.us) / static_cast<double>(p.pixels) : 0.0 });
+        }
+        m_Counters.clear();
+        for (const RenderProfiler::CounterEntry& c : counters)
+        {
+            m_Counters.push_back({ c.name, c.count * per, static_cast<double>(c.count) });
+        }
+        if (!slow.empty())
+        {
+            m_Slow.clear();
+            for (const RenderProfiler::SlowFrame& f : slow)
+            {
+                SlowRow row;
+                row.ms = f.us / 1000.0;
+                // the Play view's are of the last second
+                row.atSeconds = -1.0;
+                for (const RenderProfiler::SlowFrame::Part& part : f.parts)
+                {
+                    row.parts.push_back({ part.path, part.us / 1000.0 });
+                }
+                m_Slow.push_back(std::move(row));
+            }
+        }
         m_Frames = frames;
         m_Total = static_cast<int>(objects.size());
         m_Sorted = false;
@@ -143,26 +243,28 @@ public:
     {
         auto& ui = EditorUI::Get();
         const float dpi = ui.GetDpiScale();
-        ui.SetNextWindowSize(980.0f * dpi, 520.0f * dpi, true);
+        ui.SetNextWindowSize(980.0f * dpi, 560.0f * dpi, true);
         ui.Begin(TrLabel(GetTitle()), &m_IsOpen);
 
         TakeDeviceResult();
 
         // Where the numbers come from.
         ui.BeginToolbar();
-        if (ui.ToolbarButton(Tr("Play view"), true, m_Source == Source::PlayView))
+        if (ui.ToolbarButton(Tr("Play view"), true, m_Source == Source::PlayView) && m_Source != Source::PlayView)
         {
             m_Source = Source::PlayView;
-            m_Rows.clear();
+            ClearNumbers();
             m_Since = 1.0f;
+            ApplySlowFrames();
         }
         if (ui.ToolbarButton(Tr("Board"), true, m_Source == Source::Device) && m_Source != Source::Device)
         {
             m_Source = Source::Device;
-            m_Rows.clear();
+            ClearNumbers();
+            ApplySlowFrames();
         }
         if (m_Source == Source::Device &&
-            ui.ToolbarButton(m_Measuring ? Tr("Measuring...") : Tr("Measure 3 s"), !m_Measuring && !m_Port.empty()))
+            ui.ToolbarButton(m_Measuring ? Tr("Measuring...") : Tr("Measure"), !m_Measuring && !m_Port.empty()))
         {
             StartDeviceMeasure();
         }
@@ -179,26 +281,77 @@ public:
             ImGui::PopStyleColor(2);
         }
 
-        if (m_Source == Source::Device && SchematicSectionBegin("Board"))
+        if (SchematicSectionBegin("Measure"))
         {
             BeginPropertyContext();
-            ui.PropertyRow("Port");
-            ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
             ImGui::BeginDisabled(m_Measuring);
-            if (SchematicBeginCombo("##port", m_Port.empty() ? Tr("No port") : m_Port.c_str()))
+            if (m_Source == Source::Device)
             {
-                m_Ports = EnumerateSerialPorts();
-                for (const std::string& p : m_Ports)
+                ui.PropertyRow("Port");
+                ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
+                if (SchematicBeginCombo("##port", m_Port.empty() ? Tr("No port") : m_Port.c_str()))
                 {
-                    if (ImGui::Selectable(p.c_str(), p == m_Port))
+                    m_Ports = EnumerateSerialPorts();
+                    for (const std::string& p : m_Ports)
                     {
-                        m_Port = p;
+                        if (ImGui::Selectable(p.c_str(), p == m_Port))
+                        {
+                            m_Port = p;
+                        }
                     }
+                    SchematicEndCombo();
+                }
+                ui.PropertyRow("For");
+                ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
+                char preview[32];
+                std::snprintf(preview, sizeof(preview), Tr("%d seconds"), m_Seconds);
+                if (SchematicBeginCombo("##seconds", preview))
+                {
+                    for (int seconds : { 3, 10, 30 })
+                    {
+                        char label[32];
+                        std::snprintf(label, sizeof(label), Tr("%d seconds"), seconds);
+                        if (ImGui::Selectable(label, seconds == m_Seconds))
+                        {
+                            m_Seconds = seconds;
+                        }
+                    }
+                    SchematicEndCombo();
+                }
+            }
+            // Every frame, or only the ones that stutter.
+            ui.PropertyRow("Frames");
+            ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
+            if (SchematicBeginCombo("##frames", m_OnlySlow ? Tr("Only slow frames") : Tr("Every frame")))
+            {
+                if (ImGui::Selectable(Tr("Every frame"), !m_OnlySlow) && m_OnlySlow)
+                {
+                    m_OnlySlow = false;
+                    ApplySlowFrames();
+                }
+                if (ImGui::Selectable(Tr("Only slow frames"), m_OnlySlow) && !m_OnlySlow)
+                {
+                    m_OnlySlow = true;
+                    if (m_SlowerThanMs <= 0.0f)
+                    {
+                        m_SlowerThanMs = SuggestedSlowMs();
+                    }
+                    ApplySlowFrames();
                 }
                 SchematicEndCombo();
             }
+            if (m_OnlySlow)
+            {
+                ui.PropertyRow("Slower Than");
+                ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
+                if (SchematicDragFloat("##slower", &m_SlowerThanMs, 0.1f, 1.0f, 2000.0f, "%.1f ms"))
+                {
+                    m_SlowerThanMs = std::clamp(m_SlowerThanMs, 1.0f, 2000.0f);
+                    ApplySlowFrames();
+                }
+            }
             ImGui::EndDisabled();
-            if (!m_Error.empty())
+            if (m_Source == Source::Device && !m_Error.empty())
             {
                 ui.PropertyRow("Status");
                 ImGui::AlignTextToFramePadding();
@@ -207,34 +360,65 @@ public:
                 ImGui::PopStyleColor();
             }
             EndPropertyContext();
+            if (m_OnlySlow)
+            {
+                ui.Hint(Tr("Shows what only the slow frames cost: a fade or a scroll that stutters in a game "
+                           "that is otherwise smooth."));
+            }
             SchematicSectionEnd();
         }
 
-        // Totals and the filter.
-        double measure = 0, content = 0, blit = 0;
-        for (const Row& r : m_Rows)
+        // How the frames went, in a sentence.
+        char summary[320];
+        if (m_Times.known && m_Times.seen > 0)
         {
-            measure += r.measureUs;
-            content += r.contentUs;
-            blit += r.blitUs;
+            std::snprintf(summary, sizeof(summary),
+                          Tr("%.0f frames: %.1f ms each on average (%.1f a second), the slowest %.1f ms."),
+                          m_Times.seen, m_Times.averageMs, m_Times.averageMs > 0 ? 1000.0 / m_Times.averageMs : 0.0,
+                          m_Times.worstMs);
+            SummaryLine(summary);
         }
-        char summary[256];
-        std::snprintf(summary, sizeof(summary),
-                      Tr("%d objects over %.0f frames. Per frame: finding changes %.2f ms, making pixels %.2f ms, "
-                         "drawing %.2f ms."),
-                      m_Total, m_Frames, measure / 1000.0, content / 1000.0, blit / 1000.0);
-        SummaryLine(summary);
-        char filter[256] = {};
-        std::snprintf(filter, sizeof(filter), "%s", m_Filter.c_str());
-        SearchField("##filter", filter, sizeof(filter), 0.0f, /*bottomBorder*/ true, nullptr, nullptr, nullptr, nullptr,
-                    TrMark("Filter by object or type"));
-        m_Filter = filter;
+        if (m_Times.known && m_Times.slowerThanMs > 0)
+        {
+            if (m_Frames > 0)
+            {
+                std::snprintf(summary, sizeof(summary),
+                              Tr("Below: what the %.0f frames slower than %.1f ms cost, per frame."), m_Frames,
+                              m_Times.slowerThanMs);
+            }
+            else
+            {
+                std::snprintf(summary, sizeof(summary),
+                              Tr("No frame took longer than %.1f ms. Lower \"Slower Than\", or measure every frame."),
+                              m_Times.slowerThanMs);
+            }
+            SummaryLine(summary);
+        }
 
-        if (m_Source == Source::PlayView)
+        if (ui.BeginTabBar("##profilerTabs"))
         {
-            DrawGpu(dpi);
+            if (ui.BeginTabItem(TrLabel("Objects")))
+            {
+                DrawObjects(dpi);
+                ui.EndTabItem();
+            }
+            if (ui.BeginTabItem(TrLabel("Drawing")))
+            {
+                DrawPaths(dpi);
+                ui.EndTabItem();
+            }
+            if (ui.BeginTabItem(TrLabel("Slowest Frames")))
+            {
+                DrawSlowFrames(dpi);
+                ui.EndTabItem();
+            }
+            if (ui.BeginTabItem(TrLabel("Counters")))
+            {
+                DrawCounters(dpi);
+                ui.EndTabItem();
+            }
+            ui.EndTabBar();
         }
-        DrawTable(dpi);
         ui.End();
     }
 
@@ -251,6 +435,34 @@ private:
         double redraws[RenderProfiler::kRedrawReasons] = {};
         double Total() const { return measureUs + contentUs + blitUs; }
     };
+    struct PathRow
+    {
+        std::string name;
+        // a frame
+        double pixels = 0, us = 0, nsPerPixel = 0;
+    };
+    struct CounterRow
+    {
+        std::string name;
+        double perFrame = 0, total = 0;
+    };
+    struct SlowPart
+    {
+        std::string path;
+        double ms = 0;
+    };
+    struct SlowRow
+    {
+        double ms = 0;
+        // below 0 when not known
+        double atSeconds = 0;
+        std::vector<SlowPart> parts;
+    };
+    struct Times
+    {
+        bool known = false;
+        double seen = 0, averageMs = 0, worstMs = 0, slowerThanMs = 0;
+    };
     struct DeviceJob
     {
         std::mutex mutex;
@@ -260,6 +472,33 @@ private:
         DeviceProfile profile;
     };
 
+    void ClearNumbers()
+    {
+        m_Rows.clear();
+        m_Paths.clear();
+        m_Counters.clear();
+        m_Slow.clear();
+        m_Times = Times{};
+        m_Frames = 0;
+        m_Total = 0;
+    }
+
+    // A frame is slow when it takes clearly longer than most: a little over
+    // the average of the last measure, or over a 60 Hz frame before any.
+    float SuggestedSlowMs() const
+    {
+        const double ms = m_Times.known && m_Times.averageMs > 0 ? m_Times.averageMs * 1.1 : 18.0;
+        return static_cast<float>(std::clamp(ms, 1.0, 2000.0));
+    }
+
+    // The Play view's frames are measured here, in the editor: which of
+    // them, as the Frames row says. A board is told with each measure.
+    void ApplySlowFrames()
+    {
+        const bool here = m_Source == Source::PlayView && m_OnlySlow;
+        RenderProfiler::OnlyFramesSlowerThan(here ? static_cast<uint64_t>(m_SlowerThanMs * 1000.0f) : 0);
+    }
+
     void StartDeviceMeasure()
     {
         m_Measuring = true;
@@ -267,12 +506,14 @@ private:
         auto job = std::make_shared<DeviceJob>();
         m_Job = job;
         const std::string port = m_Port;
+        const int seconds = m_Seconds;
+        const double slowerThanMs = m_OnlySlow ? m_SlowerThanMs : 0.0;
         std::thread(
-            [job, port]()
+            [job, port, seconds, slowerThanMs]()
             {
                 DeviceProfile profile;
                 std::string error;
-                const bool ok = QueryDeviceProfile(port, 3, profile, error);
+                const bool ok = QueryDeviceProfile(port, seconds, profile, error, slowerThanMs);
                 std::lock_guard<std::mutex> lock(job->mutex);
                 job->ok = ok;
                 job->error = error;
@@ -300,31 +541,59 @@ private:
         }
         else if (m_Source == Source::Device)
         {
-            m_Rows.clear();
-            for (const DeviceProfileRow& d : m_Job->profile.objects)
+            const DeviceProfile& profile = m_Job->profile;
+            auto valueOf = [](const DeviceProfileRow& d, const char* key)
             {
-                auto value = [&](const char* key)
-                {
-                    const auto it = d.values.find(key);
-                    return it == d.values.end() ? 0.0 : it->second;
-                };
+                const auto it = d.values.find(key);
+                return it == d.values.end() ? 0.0 : it->second;
+            };
+            m_Rows.clear();
+            for (const DeviceProfileRow& d : profile.objects)
+            {
                 Row r;
                 r.path = d.name;
                 r.type = d.type;
-                r.order = value("order");
-                r.measureUs = value("measureUs");
-                r.contentUs = value("contentUs");
-                r.blitUs = value("blitUs");
-                r.pixels = value("pixels");
-                r.draws = value("draws");
-                r.redraws[0] = value("new");
-                r.redraws[1] = value("changed");
-                r.redraws[2] = value("still");
-                r.redraws[3] = value("overPin");
+                r.order = valueOf(d, "order");
+                r.measureUs = valueOf(d, "measureUs");
+                r.contentUs = valueOf(d, "contentUs");
+                r.blitUs = valueOf(d, "blitUs");
+                r.pixels = valueOf(d, "pixels");
+                r.draws = valueOf(d, "draws");
+                r.redraws[0] = valueOf(d, "new");
+                r.redraws[1] = valueOf(d, "changed");
+                r.redraws[2] = valueOf(d, "still");
+                r.redraws[3] = valueOf(d, "overPin");
                 m_Rows.push_back(std::move(r));
             }
-            m_Frames = m_Job->profile.frames;
-            m_Total = m_Job->profile.objectsTotal;
+            m_Paths.clear();
+            for (const DeviceProfileRow& d : profile.paths)
+            {
+                m_Paths.push_back({ d.name, valueOf(d, "pixels"), valueOf(d, "us"), valueOf(d, "nsPerPixel") });
+            }
+            m_Counters.clear();
+            for (const DeviceProfileRow& d : profile.counters)
+            {
+                m_Counters.push_back({ d.name, valueOf(d, "perFrame"), valueOf(d, "total") });
+            }
+            m_Slow.clear();
+            for (const DeviceSlowFrame& f : profile.slowFrames)
+            {
+                SlowRow row;
+                row.ms = f.ms;
+                row.atSeconds = f.atSeconds;
+                for (const DeviceProfileRow& part : f.parts)
+                {
+                    row.parts.push_back({ part.name, valueOf(part, "ms") });
+                }
+                m_Slow.push_back(std::move(row));
+            }
+            m_Times.known = profile.averageMs > 0 || profile.slowerThanMs > 0;
+            m_Times.seen = profile.framesSeen;
+            m_Times.averageMs = profile.averageMs;
+            m_Times.worstMs = profile.worstMs;
+            m_Times.slowerThanMs = profile.slowerThanMs;
+            m_Frames = profile.frames;
+            m_Total = profile.objectsTotal;
             m_Sorted = false;
         }
         m_Job.reset();
@@ -414,6 +683,200 @@ private:
         }
         ImGui::EndTable();
         ImGui::Dummy(ImVec2(0.0f, 4.0f * dpi));
+    }
+
+    // Each object: the totals, the filter, the GPU's stages and the table.
+    void DrawObjects(float dpi)
+    {
+        double measure = 0, content = 0, blit = 0;
+        for (const Row& r : m_Rows)
+        {
+            measure += r.measureUs;
+            content += r.contentUs;
+            blit += r.blitUs;
+        }
+        char summary[256];
+        std::snprintf(summary, sizeof(summary),
+                      Tr("%d objects over %.0f frames. Per frame: finding changes %.2f ms, making pixels %.2f ms, "
+                         "drawing %.2f ms."),
+                      m_Total, m_Frames, measure / 1000.0, content / 1000.0, blit / 1000.0);
+        SummaryLine(summary);
+        char filter[256] = {};
+        std::snprintf(filter, sizeof(filter), "%s", m_Filter.c_str());
+        SearchField("##filter", filter, sizeof(filter), 0.0f, /*bottomBorder*/ true, nullptr, nullptr, nullptr, nullptr,
+                    TrMark("Filter by object or type"));
+        m_Filter = filter;
+
+        if (m_Source == Source::PlayView)
+        {
+            DrawGpu(dpi);
+        }
+        DrawTable(dpi);
+    }
+
+    // The ways pixels were put on screen, and what each cost: which kind of
+    // drawing the time goes to, and how dear a pixel of it is.
+    void DrawPaths(float dpi)
+    {
+        if (m_Paths.empty())
+        {
+            SummaryLine(m_Source == Source::Device ? Tr("Nothing measured yet. Press Measure.")
+                                                   : Tr("Nothing drawn on the CPU yet."));
+            return;
+        }
+        double total = 0;
+        for (const PathRow& p : m_Paths)
+        {
+            total += p.us;
+        }
+        char summary[256];
+        std::snprintf(summary, sizeof(summary),
+                      Tr("How the pixels were drawn: %.2f ms a frame in all. A kind of drawing that costs many "
+                         "nanoseconds a pixel is the one to use less of."),
+                      total / 1000.0);
+        SummaryLine(summary);
+        if (!ImGui::BeginTable("RenderProfilerPaths", 6,
+                               ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX))
+        {
+            return;
+        }
+        const float num = 86.0f * dpi;
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(TrLabel("What Was Drawn"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(TrLabel("Method"), ImGuiTableColumnFlags_WidthFixed, 150.0f * dpi);
+        ImGui::TableSetupColumn(TrLabel("Pixels"), ImGuiTableColumnFlags_WidthFixed, num);
+        ImGui::TableSetupColumn(TrLabel("Time (ms)"), ImGuiTableColumnFlags_WidthFixed, num);
+        ImGui::TableSetupColumn(TrLabel("A Pixel (ns)"), ImGuiTableColumnFlags_WidthFixed, num);
+        ImGui::TableSetupColumn(TrLabel("Share"), ImGuiTableColumnFlags_WidthFixed, 140.0f * dpi);
+        ImGui::TableHeadersRow();
+        for (const PathRow& p : m_Paths)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(WordsFor(p.name));
+            ImGui::TableNextColumn();
+            ImGui::TextColored(Palette::Dim, "%s", p.name.c_str());
+            ImGui::TableNextColumn();
+            NumberCell("%.0f", p.pixels);
+            ImGui::TableNextColumn();
+            NumberCell("%.2f", p.us / 1000.0);
+            ImGui::TableNextColumn();
+            NumberCell("%.1f", p.nsPerPixel);
+            ImGui::TableNextColumn();
+            ShareCell(total > 0 ? static_cast<float>(p.us / total) : 0.0f);
+        }
+        ImGui::EndTable();
+    }
+
+    // The slowest frames, and what cost the most in each.
+    void DrawSlowFrames(float dpi)
+    {
+        if (m_Slow.empty())
+        {
+            SummaryLine(m_Source == Source::Device ? Tr("Nothing measured yet. Press Measure.")
+                                                   : Tr("No frames measured yet."));
+            return;
+        }
+        SummaryLine(Tr("The slowest frames, and the objects that cost the most in each."));
+        // One click from "these frames are slow" to "what do only they cost".
+        if (!m_OnlySlow && m_Times.known && m_Times.worstMs > m_Times.averageMs * 1.2)
+        {
+            char label[96];
+            std::snprintf(label, sizeof(label), Tr("Measure only frames slower than %.1f ms"),
+                          static_cast<double>(SuggestedSlowMs()));
+            ImGui::Indent(12.0f * dpi);
+            ImGui::BeginDisabled(m_Measuring);
+            if (ImGui::SmallButton(label))
+            {
+                m_OnlySlow = true;
+                m_SlowerThanMs = SuggestedSlowMs();
+                ApplySlowFrames();
+                if (m_Source == Source::Device && !m_Port.empty())
+                {
+                    StartDeviceMeasure();
+                }
+            }
+            ImGui::EndDisabled();
+            ImGui::Unindent(12.0f * dpi);
+            ImGui::Dummy(ImVec2(0.0f, 4.0f * dpi));
+        }
+        const bool timed = m_Slow.front().atSeconds >= 0.0;
+        if (!ImGui::BeginTable("RenderProfilerSlow", timed ? 3 : 2,
+                               ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX))
+        {
+            return;
+        }
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(TrLabel("Frame Took (ms)"), ImGuiTableColumnFlags_WidthFixed, 110.0f * dpi);
+        if (timed)
+        {
+            ImGui::TableSetupColumn(TrLabel("At (s)"), ImGuiTableColumnFlags_WidthFixed, 70.0f * dpi);
+        }
+        ImGui::TableSetupColumn(TrLabel("Cost The Most"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (const SlowRow& f : m_Slow)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            NumberCell("%.1f", f.ms);
+            if (timed)
+            {
+                ImGui::TableNextColumn();
+                NumberCell("%.1f", f.atSeconds);
+            }
+            ImGui::TableNextColumn();
+            std::string parts;
+            std::string full;
+            for (const SlowPart& part : f.parts)
+            {
+                char ms[32];
+                std::snprintf(ms, sizeof(ms), " %.2f ms", part.ms);
+                parts += (parts.empty() ? "" : ",  ") + LeafOf(part.path) + ms;
+                full += (full.empty() ? "" : "\n") + part.path + ms;
+            }
+            ImGui::TextUnformatted(parts.empty() ? "-" : parts.c_str());
+            if (!full.empty() && ImGui::IsItemHovered())
+            {
+                ImGui::SetTooltip("%s", full.c_str());
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    // What the game counts itself (RenderProfiler::Count).
+    void DrawCounters(float dpi)
+    {
+        if (m_Counters.empty())
+        {
+            SummaryLine(Tr("No counters. Code counts how often something happens with "
+                           "RenderProfiler::Count(\"a name\"), and it shows here beside the times."));
+            return;
+        }
+        SummaryLine(Tr("What the code counted with RenderProfiler::Count, in the frames measured."));
+        if (!ImGui::BeginTable("RenderProfilerCounters", 3,
+                               ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
+                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_PadOuterX))
+        {
+            return;
+        }
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn(TrLabel("Counter"), ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(TrLabel("A Frame"), ImGuiTableColumnFlags_WidthFixed, 100.0f * dpi);
+        ImGui::TableSetupColumn(TrLabel("In All"), ImGuiTableColumnFlags_WidthFixed, 110.0f * dpi);
+        ImGui::TableHeadersRow();
+        for (const CounterRow& c : m_Counters)
+        {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(c.name.c_str());
+            ImGui::TableNextColumn();
+            NumberCell("%.2f", c.perFrame);
+            ImGui::TableNextColumn();
+            NumberCell("%.0f", c.total);
+        }
+        ImGui::EndTable();
     }
 
     void DrawTable(float dpi)
@@ -542,6 +1005,16 @@ private:
 
     Source m_Source = Source::PlayView;
     bool m_EnabledHere = false;
+    // how long a board is measured
+    int m_Seconds = 3;
+    // the Frames row: only frames over m_SlowerThanMs
+    bool m_OnlySlow = false;
+    // 0 until first wanted: then suggested from the last measure
+    float m_SlowerThanMs = 0.0f;
+    Times m_Times;
+    std::vector<PathRow> m_Paths;
+    std::vector<CounterRow> m_Counters;
+    std::vector<SlowRow> m_Slow;
     std::vector<GpuRow> m_Gpu;
     unsigned m_GpuFrames = 0;
     float m_Since = 0.0f;

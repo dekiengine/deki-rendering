@@ -15,12 +15,120 @@ alongside one that has them.
   package gives the editor a way to draw parts of a picture exactly as the
   whole picture draws them, the same way a board redraws what changed.
   Nothing changes on a device.
+- **A display's strip buffers are taken when the strip height is chosen**
+  (`IScanOrderedDisplay::ReserveStripBuffers`), before the game starts. Taken
+  at the first frame, they could find no internal memory left once WiFi had
+  started (it takes about 95 KB), and nothing was drawn.
+- **Pixel Snap is on the camera, and no longer on each object.** One switch
+  for everything the camera draws: on (the default) rounds to whole pixels,
+  off leaves sprites, particles and tilemaps where they are between pixels.
+  Pixel Perfect still snaps everything. The *Pixel Snap* of each sprite,
+  text, shape, gradient, mesh, particle emitter and tilemap is removed, and
+  a scene that had it off on some objects now follows its camera: turn the
+  camera's off to keep them moving smoothly.
+- **A picture is drawn between pixels with the camera's *Pixel Snap* off.**
+  Its position's part of a pixel is no longer dropped, so something that
+  moves across the screen moves smoothly instead of stepping a pixel at a
+  time. Turned or not; one not turned needs a filter other than Point, and
+  is drawn by the slower filtered blit while it is between pixels. One that
+  lies on a whole pixel (within 1/64) is drawn as before, by the fast blits.
+- **A filtered picture is smoothed whatever it is and whatever it is drawn
+  on.** Turned (or between pixels), only an RGB565 picture on an RGB565
+  target was; one with a key colour, flips, a stretch or ordered dither,
+  and every other picture or target format, was read by its nearest pixel.
+  Now all are. A key colour's pixels count as clear, so none of the key
+  shows along the edge.
+- **The filtered turned blit is about a fifth faster** inside a picture,
+  where the four pixels it mixes are all opaque or all clear.
+- **A platform's hardware can draw the fades.** `QuadBlit::RegisterRectBlend`
+  takes a function that blends a rectangle of a picture over the target at
+  one alpha (`QuadBlit::RectBlend`); a picture drawn partly see-through at
+  its own size is handed to it, and the CPU draws whatever it does not
+  take, exactly as before. A plain RGB565 picture goes from its own pixels.
+  A picture in a colour, with an alpha of its own or kept as runs goes from
+  a copy the blender can read, made over the frames after the fade starts
+  (never on its first frame, and only so many pixels a frame). A copy is
+  kept two minutes after its last use, so what faded once fades again
+  without being made again, and dropped when the picture goes or to stay
+  within the memory given at registration (the oldest first; up to 384
+  pictures). A picture with an alpha of its own goes to the blender at
+  full strength too, not only while it fades. `BlendCopyBytes` and `BlendCopyEntries` say
+  how much is kept. The Render Profiler shows these as "Picture drawn
+  partly see-through by the chip's hardware", and counts the blends left
+  to the CPU with the reason, the copies kept (pictures and KB) and those
+  dropped to make room.
+- **The Render Profiler measures only the slow frames.** `Only slow frames`
+  with a length in milliseconds counts the frames that took at least that
+  long and nothing else: what a fade or a scroll costs in a game that is
+  otherwise smooth, which an average over every frame hides. In code,
+  `RenderProfiler::OnlyFramesSlowerThan`.
+- **The Render Profiler's window in four tabs.** How long the frames took
+  (average, a second, the slowest) in a sentence, then Objects, Drawing (each
+  kind of drawing in plain words, its time and what it costs a pixel),
+  Slowest Frames (the five slowest and the three objects that cost the most
+  in each, with a button to measure only frames like them) and Counters.
+  `RenderProfiler::TakeFrameTimes` and `TakeSlowFrames` give the same to
+  code.
+- **Counters.** `RenderProfiler::Count("a name", amount)` counts how often
+  something happens while the profiler is on; the window and a board's
+  report show each a frame and in all. Nothing is counted while it is off.
+- **The frame's hand-over is a stage of its own**, "Finish frame"
+  (`RenderProfiler::kFinish`): a display given a frame in strips copies in
+  what no strip brought and may wait for its panel.
+- **The blitter's paths tell a fade from a tint.** `TintRowsFaded`,
+  `RunRowsTinted`, `RunRowsFaded` and `SmoothRotatedRows` are counted apart
+  from `TintRows`, `RunRows` and `RotatedRows`.
 
 ### Changed
+- **A renderer that did not move is not measured again.** Finding what
+  changed keeps what it found for each renderer: one at the same place, under
+  the same clip, with the same content is taken as found, and its area,
+  cover and signature are not worked out again. Most of a frame's renderers
+  are. A profiled frame is measured the same way, so its times are the
+  game's own.
+- **A fade blends through tables.** A picture drawn at an alpha tint blends
+  its opaque pixels through tables made for that tint and alpha (kept for
+  the last six) once four thousand pixels have been blended with it: the
+  same pixels as before, about a fifth faster on an ESP32-P4.
+- **A group with nothing to draw in a strip is passed over whole.** The
+  plan's area of an object now takes in its children's, so a strip (or a
+  part of the frame redrawn) skips the group instead of setting it up and
+  asking each child: 2 ms a frame less in a scene of 150 objects redrawn in
+  twenty parts on an ESP32-P4.
+- **Long opaque runs are copied a word at a time whatever address they are
+  at.** A run's pixels start where its counts end, three times in four not
+  a whole word from the row they are copied to, and the C library then
+  copies a byte at a time.
+
+- **The Frame Debugger takes a board's frames over its serial port.** A
+  development build on a board with no network (an ESP32) answers the
+  editor on its serial console, so the Frame Debugger window (a port such
+  as `COM7` for the device) and `device_frame` (`port`) take its frames
+  apart, with each step's CPU time as the board measured it. A frame drawn
+  in strips is drawn whole for it, then strips go on. The board sends each
+  step as it draws it (`FrameDebug::StreamTo`), its pixels compressed
+  without loss (`EncodePixels`), so it never holds the frame: a 1024x600
+  frame of 175 steps came in 25 s at 921600 baud.
 - Code moved off C idioms, with no change in behaviour: `[[maybe_unused]]` in
   place of `(void)x`, `()` in place of `(void)` in parameter lists, no
   hand-written `!=` where C++20 makes it from `==`, `std::unique_ptr` in place
   of `delete` on each error path, `std::array` in place of a C array of pairs.
+
+### Changed
+- A frame taken apart compares each step in the frame's own format and
+  turns only what changed into RGBA, rather than the whole picture at
+  every step.
+
+### Fixed
+- **Blend tables go to PSRAM once internal RAM is full.** Each one internal
+  RAM had no room for was refused and logged, about 40 ms over the serial
+  port, every time a new tint faded: on the CrowPanel with WiFi on, twenty
+  stalls in two minutes. Internal RAM is asked once.
+- Tests: fades with internal RAM full, their tables in PSRAM and internal
+  RAM asked once (`BlendTablesMemoryTests.cpp`).
+- **Development builds compile for 2D-only boards.** The device tweaks'
+  `move`, `turn` and `where` used the third axis, which a 2D board's
+  objects lack. They now exist only in 3D builds.
 
 ## 0.50.1
 

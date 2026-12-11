@@ -69,6 +69,11 @@ public:
     DEKI_EXPORT
     PixelGrid pixelGrid = PixelGrid::Screen;
 
+    DEKI_TOOLTIP("Round what this camera draws to whole pixels, which keeps pixel art crisp. Off: nothing is "
+                 "rounded, so things move smoothly at small steps and a filtered picture is drawn between pixels.")
+    DEKI_EXPORT
+    bool pixelSnap = true;
+
     DEKI_TOOLTIP("Vertical field of view in degrees. A wider screen sees more at the sides. 60 is a common default; "
                  "larger looks wider and more distorted at the edges.")
     DEKI_RANGE(10, 150)

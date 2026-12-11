@@ -597,7 +597,8 @@ void StartServer()
 
 void StartServer()
 {
-    DEKI_LOG_INFO("Frame Debugger: this system has no sockets here; the editor cannot take its frames");
+    DEKI_LOG_INFO("Frame Debugger: no sockets here; the editor takes the frames over the serial port, where the "
+                  "platform answers DEKI:FRAME (the ESP32 HAL does)");
 }
 
 #endif  // DEKI_LINK_SOCKETS

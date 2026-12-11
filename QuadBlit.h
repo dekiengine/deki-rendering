@@ -41,6 +41,9 @@ void PopClipRect();
 /// the target limit when there is one.
 ClipRect GetCurrentClipRect();
 
+/// The target limit SetTargetLimit set; not set (IsSet false) when none.
+ClipRect GetTargetLimit();
+
 /// Empties the clip stack and drops the target limit. Call at frame start.
 void ClearClipStack();
 
@@ -685,6 +688,63 @@ void RegisterRectCopy(RectCopyFn fn, RectCopyWaitFn wait, int32_t minPixels);
 
 // The rectangle copy registered, or nullptr. Public mainly for tests.
 RectCopyFn GetRectCopy();
+
+// --- A rectangle blended by the platform's hardware -------------------------
+//
+// A platform with a blender of its own (the ESP32-P4's PPA) registers it
+// here. A 1:1 RGB565 picture with no alpha of its own, drawn at an alpha tint
+// and in no colour (a fade), is then handed over as one rectangle when it is
+// at least `minPixels`: every pixel of it is the picture's at `alpha` over
+// what the target has. False leaves it to the CPU, which draws it as before;
+// the blender may round a channel one step away from the CPU's.
+//
+// A picture drawn in a colour, or with an alpha of its own, is not what a
+// blender reads. With `copyBytes` to spend, such a picture faded for a second
+// frame in the same colour gets a copy the blender does read: RGB565 with the
+// colour in it, or ARGB8888 (blue in the lowest byte) with its alpha as well.
+// The copy is made a part a frame, the CPU drawing the picture until it is
+// whole, and dropped when the picture has not been faded for a while.
+struct RectBlend
+{
+    // the picture is ARGB8888, four bytes a pixel; RGB565 otherwise
+    bool sourceAlpha;
+    // the picture's first pixel (its whole buffer, not the part drawn)
+    const uint8_t* source;
+    // between its rows
+    int32_t sourceStrideBytes;
+    // its rows
+    int32_t sourceHeight;
+    // the part drawn starts here in it
+    int32_t sourceX, sourceY;
+    // the target's first pixel
+    uint16_t* target;
+    // its width, which is its stride
+    int32_t targetWidth;
+    // its rows
+    int32_t targetHeight;
+    // where the part goes in it
+    int32_t x, y;
+    // the part
+    int32_t width, height;
+    // 1..255; 255 only with sourceAlpha
+    uint8_t alpha;
+    // Not 0: the pixels at `source` are as they were at every other call
+    // with this number (a copy QuadBlit made, whole). A blender that must
+    // prepare a picture's memory before reading it does so once for each
+    // number. 0: they may have changed since the last call.
+    uint32_t sourceSerial;
+};
+using RectBlendFn = bool (*)(const RectBlend& blend);
+
+// Registers the rectangle blend; nullptr clears it.
+void RegisterRectBlend(RectBlendFn fn, int32_t minPixels, size_t copyBytes = 0);
+
+// What the blender's copies hold, and how many there are. For tests.
+size_t BlendCopyBytes();
+size_t BlendCopyEntries();
+
+// The rectangle blend registered, or nullptr. Public mainly for tests.
+RectBlendFn GetRectBlend();
 
 // Waits for a copy still running (RectCopyResult::Running) to finish. The
 // render system calls it before a frame is shown; BeforeWriting calls it

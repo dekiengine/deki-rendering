@@ -33,7 +33,17 @@ struct FrameCamera
     // the art-pixel grid lands on whole pixels either way; renderers snap
     // their draw positions with SnapX and SnapY.
     int32_t snapStep = 0;
+    // The camera's Pixel Snap is off (and Pixel Perfect is not on): nothing
+    // it draws is rounded to whole pixels.
+    bool noSnap = false;
     bool valid = false;  // false until captured (RenderContext's default)
+
+    /// Whether what the camera draws is rounded to whole pixels: its Pixel
+    /// Snap, and always under Pixel Perfect.
+    bool Snaps() const
+    {
+        return snapStep > 0 || !noSnap;
+    }
 
     /// Under Pixel Perfect, rounds a screen position to the grid around the
     /// centre; otherwise returns it unchanged.

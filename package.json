@@ -10,7 +10,8 @@
     "opengl"
   ],
   "filtersTexturesWith": [
-    "opengl"
+    "opengl",
+    "*"
   ],
   "requires": [],
   "features": [

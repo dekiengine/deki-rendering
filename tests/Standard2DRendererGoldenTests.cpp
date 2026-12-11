@@ -55,6 +55,7 @@ public:
     bool withAlpha = false;
     float pivotX = 0.5f, pivotY = 0.5f;
     float sourcePpm = 16.0f;  // 4 px == 0.25 m at the default camera scale
+    Deki::TextureFilter filter = Deki::TextureFilter::Point;
 
     mutable int extentCalls = 0;
 
@@ -97,6 +98,7 @@ public:
             outSource = QuadBlit::MakeSource(m_Packed, 4, 4, QuadBlit::PixelLayout::RGB565(), false, nullptr);
         }
         outSource.pixelsPerMeter = sourcePpm;
+        outSource.filter = filter;
         outPivotX = pivotX;
         outPivotY = pivotY;
         tr = tg = tb = ta = 255;
@@ -313,24 +315,27 @@ const Case kCases[] = {
           big->sourcePpm = 4.0f;
           big->ignoreClip = true;
       } },
-    { "renderer pixelSnap off",
+    { "camera pixelSnap off",
       [](SceneBuilder& b)
       {
-          auto* s = b.Sprite("s", 0.03f, 0.03f, 0xF800, 0);  // 0.48 px
-          s->pixelSnap = false;
+          // 0.48 px
+          b.Sprite("s", 0.03f, 0.03f, 0xF800, 0);
+          b.camera->pixelSnap = false;
       } },
-    { "renderer pixelSnap on",
+    { "camera pixelSnap on",
       [](SceneBuilder& b)
       {
-          auto* s = b.Sprite("s", 0.03f, 0.03f, 0xF800, 0);
-          s->pixelSnap = true;
+          b.Sprite("s", 0.03f, 0.03f, 0xF800, 0);
+          b.camera->pixelSnap = true;
       } },
     { "camera off the pixel grid",
       [](SceneBuilder& b)
       {
           b.camera->GetOwner()->SetX(0.04f);
           b.camera->GetOwner()->SetY(-0.02f);
-          b.Sprite("s", 0.0f, 0.0f, 0x07E0, 0)->pixelSnap = false;  // so the camera's snap is what differs
+          b.Sprite("s", 0.0f, 0.0f, 0x07E0, 0);
+          // so where the camera sits is what differs
+          b.camera->pixelSnap = false;
       } },
     { "pixel perfect snaps the camera",
       [](SceneBuilder& b)
@@ -340,7 +345,9 @@ const Case kCases[] = {
           b.camera->pixelPerfect = true;
           b.camera->GetOwner()->SetX(0.04f);
           b.camera->GetOwner()->SetY(-0.02f);
-          b.Sprite("s", 0.0f, 0.0f, 0x07E0, 0)->pixelSnap = false;  // so the camera's snap is what differs
+          b.Sprite("s", 0.0f, 0.0f, 0x07E0, 0);
+          // so where the camera sits is what differs
+          b.camera->pixelSnap = false;
       } },
     { "camera 2 m tall (24 px/m)",
       [](SceneBuilder& b)
@@ -573,6 +580,52 @@ TEST(RendererGoldenTest, AFrameDrawnFromFindChangesIsPixelIdentical)
         c2.contentFrame = 2;
         ASSERT_TRUE(r2.FindChanges(&b.scene, c2, changed)) << c.name;
         EXPECT_TRUE(changed.IsEmpty()) << c.name << ": nothing moved";
+    }
+}
+
+// A picture with Pixel Snap off is drawn where it is between pixels: moved by
+// part of a pixel it is drawn differently, and found changed. Turned, or not
+// turned and filtered. With Pixel Snap on it stays on its whole pixel, and so
+// does one not turned that is read by its nearest pixel.
+TEST(RendererGoldenTest, APictureWithPixelSnapOffIsDrawnBetweenPixels)
+{
+    RegisterTestAdapters();
+    struct Way
+    {
+        bool snap, turned, filtered, stays;
+    };
+    for (const Way way : { Way{ false, true, false, false }, Way{ true, true, false, true },
+                           Way{ false, false, true, false }, Way{ true, false, true, true },
+                           Way{ false, false, false, true } })
+    {
+        const bool snap = way.stays;
+        SceneBuilder b;
+        b.camera->pixelSnap = way.snap;
+        TestRenderer* s = b.Sprite("s", 0.1f / 16.0f, 0.1f / 16.0f, 0xF800, 0);
+        s->filter = way.filtered ? Deki::TextureFilter::Bilinear : Deki::TextureFilter::Point;
+        s->GetOwner()->SetRotation(way.turned ? 0.5f : 0.0f);
+        s->GetOwner()->SetScale(3.0f, 3.0f);
+
+        Standard2DRenderer r;
+        std::vector<uint8_t> first(static_cast<size_t>(kW) * kH * 2, 0), second(first);
+        RenderContext c{ b.camera, first.data(), kW, kH, Deki::ColorFormat::RGB565 };
+        c.contentFrame = 1;
+        DirtyRegion changed;
+        ASSERT_TRUE(r.FindChanges(&b.scene, c, changed));
+        r.Render(&b.scene, c);
+        QuadBlit::ClearClipStack();
+
+        // A third of a pixel on, on the same whole pixel either way.
+        s->GetOwner()->SetX(0.4f / 16.0f);
+        c.buffer = second.data();
+        c.contentFrame = 2;
+        ASSERT_TRUE(r.FindChanges(&b.scene, c, changed));
+        EXPECT_EQ(changed.IsEmpty(), snap) << "snap " << way.snap << " turned " << way.turned << " filtered " << way.filtered;
+        Standard2DRenderer whole;
+        RenderContext c2{ b.camera, second.data(), kW, kH, Deki::ColorFormat::RGB565 };
+        whole.Render(&b.scene, c2);
+        QuadBlit::ClearClipStack();
+        EXPECT_EQ(first == second, snap) << "snap " << way.snap << " turned " << way.turned << " filtered " << way.filtered;
     }
 }
 

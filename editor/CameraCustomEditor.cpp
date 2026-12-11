@@ -48,6 +48,11 @@ public:
             ui.PropertyField("nearPlane");
             ui.PropertyField("farPlane");
         }
+        // Pixel Perfect keeps everything on whole pixels by itself.
+        if (!ortho || !cam->pixelPerfect)
+        {
+            ui.PropertyField("pixelSnap");
+        }
         ui.PropertyField("clearEveryFrame");
         ui.PropertyField("litUpToSortOrder");
     }

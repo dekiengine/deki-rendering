@@ -72,16 +72,6 @@ public:
         "Draw even when an ancestor clips its children. For something that must escape its container, like a dropdown.")
     bool ignoreClip = false;
 
-    // If true, the final screen position is rounded to the nearest whole
-    // pixel at draw time, which keeps pixel art aligned. Turn it off for
-    // renderers that should move smoothly by sub-pixels (particles, camera
-    // shake). It is per renderer, so pixel-art sprites and smooth particles
-    // can share a scene.
-    DEKI_EXPORT
-    DEKI_TOOLTIP("Round the final position to whole pixels. Keeps pixel art crisp; leave it off for something that "
-                 "should move smoothly at small steps.")
-    bool pixelSnap = true;
-
     DEKI_TOOLTIP(
         "How partial-alpha pixels are rendered. Blend = smooth alpha blend (slower, no artifacts). OrderedDither = "
         "stippling pattern (much faster, visible dither — best for fades and retro pixel art). ")

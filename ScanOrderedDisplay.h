@@ -90,6 +90,12 @@ public:
         return nullptr;
     }
 
+    /// Takes the memory for the strips GetStripBuffer will lend, of `bytes`
+    /// each, now: the renderer calls it as it chooses its strips, before the
+    /// game starts, so a package that starts later (a WiFi link takes about
+    /// 100 KB of internal RAM) cannot leave too little for them. Lends none.
+    virtual void ReserveStripBuffers(size_t bytes) { (void)bytes; }
+
     /// A frame of `bytes` to draw a whole frame in (one that cannot be drawn
     /// in strips, a 3D scene's), which the next Present or PresentRegions of
     /// it takes as it is, with no copy, one with nothing to send included; or

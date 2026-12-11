@@ -130,6 +130,44 @@ TEST(PackedPixels, RunsDrawWhatThePictureDraws)
     }
 }
 
+// Long opaque runs are copied a word at a time whatever address the run's
+// pixels are at (CopyRunBytes): every address a run and a row can be at.
+TEST(PackedPixels, LongOpaqueRunsDrawWhatThePictureDraws)
+{
+    s_Seed = 362436069u;
+    constexpr int32_t kTargetW = 160, kTargetH = 12;
+    for (int round = 0; round < 400; ++round)
+    {
+        const int32_t w = 20 + Next(130), h = 1 + Next(6);
+        std::vector<uint8_t> sheet = Sheet(w, h);
+        for (int32_t i = 0; i < w * h; ++i)
+        {
+            // Opaque but for a pixel now and then, so runs of every length.
+            if (Next(40) != 0)
+            {
+                sheet[static_cast<size_t>(i) * 3 + 2] = 255;
+            }
+        }
+        // The runs at each address in a word.
+        const size_t at = static_cast<size_t>(round % 4);
+        std::vector<uint8_t> runs(static_cast<size_t>(w) * h * 5 + static_cast<size_t>(h) * 2 + 16 + at);
+        const size_t bytes =
+            QuadBlit::PackRuns(sheet.data(), w, h, w * 3, false, false, runs.data() + at, runs.size() - at);
+        ASSERT_GT(bytes, 0u) << "round " << round;
+
+        const std::vector<uint16_t> before = Target(kTargetW, kTargetH);
+        std::vector<uint16_t> fromPicture = before, fromRuns = before;
+        const int32_t destX = Next(kTargetW + 40) - 30, destY = Next(kTargetH) - 2;
+        const QuadBlit::Source source = QuadBlit::MakeSource(sheet.data(), w, h, QuadBlit::PixelLayout::RGB565A8());
+        QuadBlit::BlitScaled(source, reinterpret_cast<uint8_t*>(fromPicture.data()), kTargetW, kTargetH,
+                             Deki::ColorFormat::RGB565, destX, destY, w, h, 255, 255, 255, 255);
+        QuadBlit::BlitRuns(runs.data() + at, w, h, reinterpret_cast<uint8_t*>(fromRuns.data()), kTargetW, kTargetH,
+                           destX, destY, 255, 255, 255, 255);
+        ASSERT_EQ(std::memcmp(fromPicture.data(), fromRuns.data(), fromRuns.size() * sizeof(uint16_t)), 0)
+            << "round " << round << ": " << w << "x" << h << " at " << destX << "," << destY << ", runs at +" << at;
+    }
+}
+
 TEST(PackedPixels, RunsThatDoNotFitAreNotWritten)
 {
     s_Seed = 88172645u;
