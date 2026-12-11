@@ -39,7 +39,6 @@ struct Light2D
     int32_t bands = 0;  // 0 smooth, else that many hard rings
 
     bool operator==(const Light2D& o) const;
-    bool operator!=(const Light2D& o) const { return !(*this == o); }
 
     /// The pixels it can reach, rounded out to whole blocks.
     Deki::Rect Bounds() const;

@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <memory>
 
 namespace DekiRendering
 {
@@ -159,22 +160,20 @@ void DekiRenderingRegisterShaderLoader()
         {
             return nullptr;
         }
-        auto* shader = new ShaderAsset();
+        auto shader = std::make_unique<ShaderAsset>();
         if (shader->Parse(bytes.Data(), bytes.Count()))
         {
-            return shader;
+            return shader.release();
         }
-        delete shader;
         return nullptr;
     };
     auto memLoader = [](const uint8_t* data, size_t size) -> void*
     {
-        auto* shader = new ShaderAsset();
+        auto shader = std::make_unique<ShaderAsset>();
         if (shader->Parse(data, size))
         {
-            return shader;
+            return shader.release();
         }
-        delete shader;
         return nullptr;
     };
     auto unloader = [](void* asset) { delete static_cast<ShaderAsset*>(asset); };

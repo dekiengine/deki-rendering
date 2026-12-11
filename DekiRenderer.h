@@ -117,21 +117,13 @@ public:
     /// DekiRenderSystem draws whole frames instead, in a framebuffer it
     /// allocates for them. The default is no, so a renderer that knows nothing
     /// of strips is never drawn wrong.
-    virtual bool DrawsInStrips(Deki::Scene* scene) const
-    {
-        (void)scene;
-        return false;
-    }
+    virtual bool DrawsInStrips([[maybe_unused]] Deki::Scene* scene) const { return false; }
 
     /// Whether Render(ctx) is known, before it runs, to write every pixel of
     /// ctx.buffer with opaque content, so whatever the buffer held first never
     /// shows. DekiRenderSystem then skips clearing it. Asked for each strip
     /// of a frame drawn in strips. The default is no.
-    virtual bool CoversView(const RenderContext& ctx) const
-    {
-        (void)ctx;
-        return false;
-    }
+    virtual bool CoversView([[maybe_unused]] const RenderContext& ctx) const { return false; }
 
     /// Whether Render() takes over the clear of a whole frame
     /// (RenderContext::clear) instead of DekiRenderSystem clearing first. The
@@ -146,11 +138,9 @@ public:
     /// within its ctx.redraw. ctx is the whole view; its buffer may be null.
     /// Returns false when it cannot tell (the default): the frame is then
     /// drawn and sent whole, and the next call compares with nothing.
-    virtual bool FindChanges(Deki::Scene* scene, const RenderContext& ctx, DirtyRegion& changed)
+    virtual bool FindChanges([[maybe_unused]] Deki::Scene* scene, [[maybe_unused]] const RenderContext& ctx,
+                             [[maybe_unused]] DirtyRegion& changed)
     {
-        (void)scene;
-        (void)ctx;
-        (void)changed;
         return false;
     }
 
@@ -168,12 +158,7 @@ public:
         return kNone;
     }
 
-    virtual bool ScrolledBy(int32_t& dx, int32_t& dy) const
-    {
-        (void)dx;
-        (void)dy;
-        return false;
-    }
+    virtual bool ScrolledBy([[maybe_unused]] int32_t& dx, [[maybe_unused]] int32_t& dy) const { return false; }
 };
 
 }  // namespace DekiRendering

@@ -79,11 +79,7 @@ public:
     /// Execute in the others only where the answer was yes: a pass that draws
     /// a few kinds of object (particles, a tilemap) then does not look at
     /// every object in every strip. The default is yes.
-    virtual bool WantsObject(Deki::Object* obj) const
-    {
-        (void)obj;
-        return true;
-    }
+    virtual bool WantsObject([[maybe_unused]] Deki::Object* obj) const { return true; }
 
     /// Called per object after its children are rendered.
     virtual void PostExecute(Deki::Object* obj, RenderContext& ctx) {}
@@ -105,9 +101,8 @@ public:
     /// BeginFrame or EndFrame, which usually works on the whole frame.
     /// Override it to say otherwise. While any pass says no, whole frames are
     /// drawn instead. Asked every frame before drawing in strips.
-    virtual bool DrawsInStrips(Deki::Scene* scene) const
+    virtual bool DrawsInStrips([[maybe_unused]] Deki::Scene* scene) const
     {
-        (void)scene;
         return (HookMask() & (RenderPassHooks::BeginFrame | RenderPassHooks::EndFrame)) == 0;
     }
 
@@ -141,21 +136,15 @@ public:
     /// pixels of the whole view (ctx is the whole view; ctx.buffer may be
     /// null). Called once a frame, before anything is drawn, for each object
     /// WantsObject says yes to, when ReportsChanges() is true.
-    virtual void AddChanges(Deki::Object* obj, const RenderContext& ctx, DirtyRegion& changed)
+    virtual void AddChanges([[maybe_unused]] Deki::Object* obj, [[maybe_unused]] const RenderContext& ctx,
+                            [[maybe_unused]] DirtyRegion& changed)
     {
-        (void)obj;
-        (void)ctx;
-        (void)changed;
     }
 
     /// After every AddChanges of the frame: adds where the pass drew last
     /// frame for objects it was not asked about this time (destroyed, made
     /// inactive, no longer wanted), which are left as they were otherwise.
-    virtual void FinishChanges(const RenderContext& ctx, DirtyRegion& changed)
-    {
-        (void)ctx;
-        (void)changed;
-    }
+    virtual void FinishChanges([[maybe_unused]] const RenderContext& ctx, [[maybe_unused]] DirtyRegion& changed) {}
 
     /// With ReportsChanges: whether AddChanges handles a camera that only
     /// scrolled (RenderContext::scrollX and scrollY nonzero), so that its

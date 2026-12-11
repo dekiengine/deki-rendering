@@ -35,7 +35,7 @@ namespace DekiRendering
 
 extern "C"
 {
-    DEKI_RENDERING_API int DekiRenderingEnsureRegistered(void);
+    DEKI_RENDERING_API int DekiRenderingEnsureRegistered();
 
 }  // extern "C"
 

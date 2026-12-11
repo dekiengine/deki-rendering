@@ -10,6 +10,7 @@
 #include "PixelFormat.h"
 #include "QuadBlit.h"
 
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <thread>
@@ -180,7 +181,13 @@ TEST(RecordedFrames, PlayedBackBetweenColumnsOnlyThoseAreDrawn)
     Draw(p, stand.data(), true);
     const QuadBlit::RecordedFrame* rec = QuadBlit::EndRecording();
     ASSERT_NE(rec, nullptr);
-    for (const auto& cols : { std::pair<int, int>{ 0, kW }, { 7, 61 }, { 33, 34 }, { 90, kW + 40 }, { -10, 12 } })
+    struct Columns
+    {
+        int first;
+        int last;
+    };
+    const std::array<Columns, 5> columnRanges = { { { 0, kW }, { 7, 61 }, { 33, 34 }, { 90, kW + 40 }, { -10, 12 } } };
+    for (const Columns& cols : columnRanges)
     {
         for (int rows : { 5, kH })
         {
@@ -188,18 +195,18 @@ TEST(RecordedFrames, PlayedBackBetweenColumnsOnlyThoseAreDrawn)
             {
                 const int n = std::min(rows, kH - top);
                 std::vector<uint8_t> strip(static_cast<size_t>(kW) * n * 2, 0x77);
-                QuadBlit::PlayRecording(*rec, strip.data(), top, top + n, 0, cols.first, cols.second);
+                QuadBlit::PlayRecording(*rec, strip.data(), top, top + n, 0, cols.first, cols.last);
                 for (int y = 0; y < n; ++y)
                 {
                     for (int x = 0; x < kW; ++x)
                     {
                         const size_t at = (static_cast<size_t>(y) * kW + x) * 2;
                         const size_t whole = (static_cast<size_t>(top + y) * kW + x) * 2;
-                        const bool inside = x >= cols.first && x < cols.second;
+                        const bool inside = x >= cols.first && x < cols.last;
                         const uint8_t want0 = inside ? expected[whole] : 0x77;
                         const uint8_t want1 = inside ? expected[whole + 1] : 0x77;
-                        ASSERT_EQ(strip[at], want0) << "columns " << cols.first << ".." << cols.second << ", x " << x
-                                                    << ", y " << top + y;
+                        ASSERT_EQ(strip[at], want0)
+                            << "columns " << cols.first << ".." << cols.last << ", x " << x << ", y " << top + y;
                         ASSERT_EQ(strip[at + 1], want1);
                     }
                 }

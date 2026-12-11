@@ -16,6 +16,12 @@ alongside one that has them.
   whole picture draws them, the same way a board redraws what changed.
   Nothing changes on a device.
 
+### Changed
+- Code moved off C idioms, with no change in behaviour: `[[maybe_unused]]` in
+  place of `(void)x`, `()` in place of `(void)` in parameter lists, no
+  hand-written `!=` where C++20 makes it from `==`, `std::unique_ptr` in place
+  of `delete` on each error path, `std::array` in place of a C array of pairs.
+
 ## 0.50.1
 
 ### Added

@@ -331,8 +331,8 @@ bool Lighting2D::Uniform() const
     return true;
 }
 
-void Lighting2D::Build(const Deki::Scene* scene, const FrameCamera& cam, int32_t viewWidth, int32_t viewHeight,
-                       int32_t litUpToSortOrder)
+void Lighting2D::Build([[maybe_unused]] const Deki::Scene* scene, [[maybe_unused]] const FrameCamera& cam,
+                       int32_t viewWidth, int32_t viewHeight, int32_t litUpToSortOrder)
 {
     m_ViewWidth = viewWidth;
     m_ViewHeight = viewHeight;
@@ -342,8 +342,6 @@ void Lighting2D::Build(const Deki::Scene* scene, const FrameCamera& cam, int32_t
 
 #ifndef DEKI_FEATURE_LIGHTS
     // No scene of this build has a Light (RenderingFeatures.h).
-    (void)scene;
-    (void)cam;
     m_On = false;
 #else
     static std::vector<const Light*> s_Found;

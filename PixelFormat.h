@@ -157,7 +157,8 @@ inline void Store565(uint8_t* p, uint16_t v)
 /// Converts `pixels` RGB565 values, `stride` bytes apart, from the order files
 /// keep them in (low byte first) to the order they are drawn from. Loaders call
 /// it once per image; it does nothing unless the board is big-endian.
-inline void FileToMemory565(uint8_t* data, size_t pixels, size_t stride)
+inline void FileToMemory565([[maybe_unused]] uint8_t* data, [[maybe_unused]] size_t pixels,
+                            [[maybe_unused]] size_t stride)
 {
     if constexpr (Deki::kRGB565BigEndian)
     {
@@ -170,9 +171,6 @@ inline void FileToMemory565(uint8_t* data, size_t pixels, size_t stride)
     }
     else
     {
-        (void)data;
-        (void)pixels;
-        (void)stride;
     }
 }
 
@@ -197,7 +195,8 @@ enum class SrcKind
 };
 
 template <SrcKind SK>
-inline void ReadSrcPixel(const uint8_t* p, bool hasAlpha, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a)
+inline void ReadSrcPixel(const uint8_t* p, [[maybe_unused]] bool hasAlpha, uint8_t& r, uint8_t& g, uint8_t& b,
+                         uint8_t& a)
 {
     if constexpr (SK == SrcKind::RGB565 || SK == SrcKind::RGB565A8)
     {
@@ -217,7 +216,6 @@ inline void ReadSrcPixel(const uint8_t* p, bool hasAlpha, uint8_t& r, uint8_t& g
         g = p[1];
         b = p[2];
         a = p[3];
-        (void)hasAlpha;
     }
     else if constexpr (SK == SrcKind::RGB888)
     {
@@ -225,13 +223,11 @@ inline void ReadSrcPixel(const uint8_t* p, bool hasAlpha, uint8_t& r, uint8_t& g
         g = p[1];
         b = p[2];
         a = 255;
-        (void)hasAlpha;
     }
     else
     {
         r = g = b = 255;
         a = p[0];
-        (void)hasAlpha;
     }
 }
 
@@ -268,25 +264,22 @@ inline void ReadDstPixel(const uint8_t* target, size_t idx, uint8_t& r, uint8_t&
 
 // Destination write, with the coverage alpha for formats that keep one.
 template <Deki::ColorFormat F>
-inline void WriteDstPixel(uint8_t* target, size_t idx, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+inline void WriteDstPixel(uint8_t* target, size_t idx, uint8_t r, uint8_t g, uint8_t b, [[maybe_unused]] uint8_t a)
 {
     if constexpr (F == Deki::ColorFormat::RGB565)
     {
         reinterpret_cast<uint16_t*>(target)[idx] = ToMemory565(PackRGB565(r, g, b));
-        (void)a;
     }
     else if constexpr (F == Deki::ColorFormat::RGB888)
     {
         target[idx * 3] = r;
         target[idx * 3 + 1] = g;
         target[idx * 3 + 2] = b;
-        (void)a;
     }
     else if constexpr (F == Deki::ColorFormat::ARGB8888)
     {
         reinterpret_cast<uint32_t*>(target)[idx] =
             (0xFFu << 24) | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) | b;
-        (void)a;
     }
     else
     {

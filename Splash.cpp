@@ -391,10 +391,10 @@ public:
         return true;
     }
 
-    bool RenderContent(const Deki::Object* owner, QuadBlit::Source& outSource, float& outPivotX, float& outPivotY,
-                       uint8_t& outTintR, uint8_t& outTintG, uint8_t& outTintB, uint8_t& outTintA) override
+    bool RenderContent([[maybe_unused]] const Deki::Object* owner, QuadBlit::Source& outSource, float& outPivotX,
+                       float& outPivotY, uint8_t& outTintR, uint8_t& outTintG, uint8_t& outTintB,
+                       uint8_t& outTintA) override
     {
-        (void)owner;
         if (!m_Pixels || m_Light == 0)
         {
             return false;
@@ -487,10 +487,10 @@ public:
         return true;
     }
 
-    bool RenderContent(const Deki::Object* owner, QuadBlit::Source& outSource, float& outPivotX, float& outPivotY,
-                       uint8_t& outTintR, uint8_t& outTintG, uint8_t& outTintB, uint8_t& outTintA) override
+    bool RenderContent([[maybe_unused]] const Deki::Object* owner, QuadBlit::Source& outSource, float& outPivotX,
+                       float& outPivotY, uint8_t& outTintR, uint8_t& outTintG, uint8_t& outTintB,
+                       uint8_t& outTintA) override
     {
-        (void)owner;
         if (!m_Pixels || m_Light == 0)
         {
             return false;
