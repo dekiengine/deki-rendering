@@ -8,6 +8,14 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Added
+- **The editor's Scene View draws only the edges a pan uncovers.** The
+  package gives the editor a way to draw parts of a picture exactly as the
+  whole picture draws them, the same way a board redraws what changed.
+  Nothing changes on a device.
+
 ## 0.50.1
 
 ### Added
