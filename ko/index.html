@@ -48,7 +48,7 @@ window.addEventListener('load', function () {
 <body>
 <div class="deki-bar">
   <a class="deki-brand" href="https://dekiengine.com/ko/" aria-label="Deki">
-    <!-- The Deki icon and wordmark, as on the site (hugo-dekiengine/layouts/partials/deki-logo.html),
+    <!-- The Deki icon and wordmark, as on the site (deki-web/layouts/partials/deki-logo.html),
          from deki-brand's icon/deki-icon.svg and logo/deki-wordmark-on-dark.svg. It stays still:
          every link here loads a whole page. -->
     <svg class="deki-icon" aria-hidden="true" focusable="false" viewBox="6 4 94 94"><g><path d="M20 16 L44 34 L68 34 L92 16 L92 94 L20 94 Z M14 10 L38 28 L44 34 L20 16 Z M38 28 L62 28 L68 34 L44 34 Z M62 28 L86 10 L92 16 L68 34 Z M92 16 L92 94 L86 88 L86 10 Z M92 94 L20 94 L14 88 L86 88 Z M14 88 L14 10 L20 16 L20 94 Z" fill="#2B85C4" stroke="#2B85C4" stroke-width="6" stroke-linejoin="round"/><path d="M14 10 L38 28 H62 L86 10 V88 H14 Z" fill="#3BC3FF" stroke="#3BC3FF" stroke-width="6" stroke-linejoin="round"/><path d="M26 40 H74 Q78 40 78 44 V72 Q78 76 74 76 H26 Q22 76 22 72 V44 Q22 40 26 40 Z" fill="#0A0B0D"/><path d="M34 48 h8 v16 h-8 Z M58 48 h8 v16 h-8 Z" fill="#3BC3FF" fill-rule="evenodd"/></g></svg>
@@ -84,7 +84,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.50.1</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.60.0</span>
    </div>
    <div id="projectbrief">Deki 패키지 레퍼런스</div>
   </td>
@@ -142,7 +142,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>핵심 렌더링 파이프라인: 카메라, 렌더 시스템, 표준 2D 렌더러, QuadBlit, 렌더 패스, 정렬.</p>
-<p>저장소: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 최신 릴리스: 0.50.1 · 엔진 0.50.0 이상 필요</p>
+<p>저장소: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 최신 릴리스: 0.60.0 · 엔진 0.50.0 이상 필요</p>
 <p><span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span> 또는 패키지 관리자로 설치합니다. 엔진 자체의 컴포넌트와 C++ API는 <a href="https://dekiengine.github.io/docs/ko/">Deki 문서</a>에 있습니다.</p>
 <p>에디터에는 <b>Rendering</b>(으)로 표시됩니다.</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -188,14 +188,16 @@ CameraComponent</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">pixelGrid</span>  </td><td class="markdownTableBodyNone">enum  </td><td class="markdownTableBodyNone"><span class="tt">"Screen"</span>  </td><td class="markdownTableBodyNone"><span class="tt">Screen</span>, <span class="tt">Art</span>; <span class="tt">projection</span>이(가) 허용할 때 표시  </td><td class="markdownTableBodyNone">픽셀 퍼펙트가 카메라와 그려지는 모든 것을 맞추는 기준입니다. 화면: 화면 픽셀에 맞추므로 아트를 크게 보여 주는 화면에서도 움직임이 부드럽습니다. 아트: 아트 자체의 픽셀에 맞추므로 픽셀 사이에 아무것도 놓이지 않고, 큰 화면에서는 그 크기만큼씩 움직입니다.  </td></tr>
 <tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><span class="tt">pixelSnap</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">true</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">이 카메라가 그리는 것을 정수 픽셀로 반올림하여 픽셀 아트를 선명하게 유지합니다. 끄면: 아무것도 반올림하지 않으므로 작은 이동도 부드럽게 움직이고, 필터가 적용된 이미지는 픽셀 사이에 그려집니다.  </td></tr>
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">fieldOfView</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">60</span>  </td><td class="markdownTableBodyNone">10~150; <span class="tt">projection</span>이(가) 허용할 때 표시  </td><td class="markdownTableBodyNone">세로 시야각(도)입니다. 화면이 넓을수록 양옆이 더 많이 보입니다. 60이 일반적인 기본값이며, 크게 할수록 넓어 보이고 가장자리가 더 왜곡됩니다.  </td></tr>
-<tr class="markdownTableRowOdd">
+<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><span class="tt">nearPlane</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">0.1</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span>이(가) 허용할 때 표시  </td><td class="markdownTableBodyNone">이보다 가까운 것은 그려지지 않습니다. 높여도 비용이 들지 않고 깊이 정밀도가 좋아지므로 씬이 허용하는 한 크게 유지하세요.  </td></tr>
-<tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone"><span class="tt">farPlane</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">100</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span>이(가) 허용할 때 표시  </td><td class="markdownTableBodyNone">이보다 먼 것은 그려지지 않습니다.  </td></tr>
 <tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone"><span class="tt">clearEveryFrame</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">true</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">매 프레임 전에 화면을 클리어합니다. 끄면 이전 프레임이 아래에 남습니다. 전체 화면 배경이 모든 것을 덮을 때는 더 빠르고, 잔상을 원할 때도 가끔 쓸 수 있습니다.  </td></tr>
+<td class="markdownTableBodyNone"><span class="tt">farPlane</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">100</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span>이(가) 허용할 때 표시  </td><td class="markdownTableBodyNone">이보다 먼 것은 그려지지 않습니다.  </td></tr>
 <tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><span class="tt">clearEveryFrame</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">true</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">매 프레임 전에 화면을 클리어합니다. 끄면 이전 프레임이 아래에 남습니다. 전체 화면 배경이 모든 것을 덮을 때는 더 빠르고, 잔상을 원할 때도 가끔 쓸 수 있습니다.  </td></tr>
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">litUpToSortOrder</span>  </td><td class="markdownTableBodyNone">int32  </td><td class="markdownTableBodyNone"><span class="tt">2147483647</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">라이트(Light 컴포넌트)는 이 카메라가 그리는 것 중 이 정렬 순서까지를 비춥니다. 그보다 위에 그려지는 것(UI 등)은 자신의 색상을 유지합니다. 기본값은 모든 것을 비춥니다.  </td></tr>
 </table>
 <h2 class="doxsection"><a class="anchor" id="c-light"></a>
@@ -268,80 +270,61 @@ ScreenEffect</h2>
 변경 내역</h1>
 <p>변경 내역은 영어로 되어 있습니다.</p>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.50.1</h2>
+0.60.0</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Added</h2>
+<ul>
+<li><b>The editor's Scene View draws only the edges a pan uncovers.</b> The package gives the editor a way to draw parts of a picture exactly as the whole picture draws them, the same way a board redraws what changed. Nothing changes on a device.</li>
+<li><b>A display's strip buffers are taken when the strip height is chosen</b> (<span class="tt">IScanOrderedDisplay::ReserveStripBuffers</span>), before the game starts. Taken at the first frame, they could find no internal memory left once WiFi had started (it takes about 95 KB), and nothing was drawn.</li>
+<li><b>Pixel Snap is on the camera, and no longer on each object.</b> One switch for everything the camera draws: on (the default) rounds to whole pixels, off leaves sprites, particles and tilemaps where they are between pixels. Pixel Perfect still snaps everything. The <em>Pixel Snap</em> of each sprite, text, shape, gradient, mesh, particle emitter and tilemap is removed, and a scene that had it off on some objects now follows its camera: turn the camera's off to keep them moving smoothly.</li>
+<li><b>A picture is drawn between pixels with the camera's <em>Pixel Snap</em> off.</b> Its position's part of a pixel is no longer dropped, so something that moves across the screen moves smoothly instead of stepping a pixel at a time. Turned or not; one not turned needs a filter other than Point, and is drawn by the slower filtered blit while it is between pixels. One that lies on a whole pixel (within 1/64) is drawn as before, by the fast blits.</li>
+<li><b>A filtered picture is smoothed whatever it is and whatever it is drawn on.</b> Turned (or between pixels), only an RGB565 picture on an RGB565 target was; one with a key colour, flips, a stretch or ordered dither, and every other picture or target format, was read by its nearest pixel. Now all are. A key colour's pixels count as clear, so none of the key shows along the edge.</li>
+<li><b>The filtered turned blit is about a fifth faster</b> inside a picture, where the four pixels it mixes are all opaque or all clear.</li>
+<li><b>A platform's hardware can draw the fades.</b> <span class="tt">QuadBlit::RegisterRectBlend</span> takes a function that blends a rectangle of a picture over the target at one alpha (<span class="tt">QuadBlit::RectBlend</span>); a picture drawn partly see-through at its own size is handed to it, and the CPU draws whatever it does not take, exactly as before. A plain RGB565 picture goes from its own pixels. A picture in a colour, with an alpha of its own or kept as runs goes from a copy the blender can read, made over the frames after the fade starts (never on its first frame, and only so many pixels a frame). A copy is kept two minutes after its last use, so what faded once fades again without being made again, and dropped when the picture goes or to stay within the memory given at registration (the oldest first; up to 384 pictures). A picture with an alpha of its own goes to the blender at full strength too, not only while it fades. <span class="tt">BlendCopyBytes</span> and <span class="tt">BlendCopyEntries</span> say how much is kept. The Render Profiler shows these as "Picture drawn
+  partly see-through by the chip's hardware", and counts the blends left to the CPU with the reason, the copies kept (pictures and KB) and those dropped to make room.</li>
+<li><b>The Render Profiler measures only the slow frames.</b> <span class="tt">Only slow frames</span> with a length in milliseconds counts the frames that took at least that long and nothing else: what a fade or a scroll costs in a game that is otherwise smooth, which an average over every frame hides. In code, <span class="tt">RenderProfiler::OnlyFramesSlowerThan</span>.</li>
+<li><b>The Render Profiler's window in four tabs.</b> How long the frames took (average, a second, the slowest) in a sentence, then Objects, Drawing (each kind of drawing in plain words, its time and what it costs a pixel), Slowest Frames (the five slowest and the three objects that cost the most in each, with a button to measure only frames like them) and Counters. <span class="tt">RenderProfiler::TakeFrameTimes</span> and <span class="tt">TakeSlowFrames</span> give the same to code.</li>
+<li><b>Counters.</b> <span class="tt">RenderProfiler::Count("a name", amount)</span> counts how often something happens while the profiler is on; the window and a board's report show each a frame and in all. Nothing is counted while it is off.</li>
+<li><b>The frame's hand-over is a stage of its own</b>, "Finish frame" (<span class="tt">RenderProfiler::kFinish</span>): a display given a frame in strips copies in what no strip brought and may wait for its panel.</li>
+<li><b>The blitter's paths tell a fade from a tint.</b> <span class="tt">TintRowsFaded</span>, <span class="tt">RunRowsTinted</span>, <span class="tt">RunRowsFaded</span> and <span class="tt">SmoothRotatedRows</span> are counted apart from <span class="tt">TintRows</span>, <span class="tt">RunRows</span> and <span class="tt">RotatedRows</span>.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+Changed</h2>
+<ul>
+<li><b>A renderer that did not move is not measured again.</b> Finding what changed keeps what it found for each renderer: one at the same place, under the same clip, with the same content is taken as found, and its area, cover and signature are not worked out again. Most of a frame's renderers are. A profiled frame is measured the same way, so its times are the game's own.</li>
+<li><b>A fade blends through tables.</b> A picture drawn at an alpha tint blends its opaque pixels through tables made for that tint and alpha (kept for the last six) once four thousand pixels have been blended with it: the same pixels as before, about a fifth faster on an ESP32-P4.</li>
+<li><b>A group with nothing to draw in a strip is passed over whole.</b> The plan's area of an object now takes in its children's, so a strip (or a part of the frame redrawn) skips the group instead of setting it up and asking each child: 2 ms a frame less in a scene of 150 objects redrawn in twenty parts on an ESP32-P4.</li>
+<li><b>Long opaque runs are copied a word at a time whatever address they are at.</b> A run's pixels start where its counts end, three times in four not a whole word from the row they are copied to, and the C library then copies a byte at a time.</li>
+<li><b>The Frame Debugger takes a board's frames over its serial port.</b> A development build on a board with no network (an ESP32) answers the editor on its serial console, so the Frame Debugger window (a port such as <span class="tt">COM7</span> for the device) and <span class="tt">device_frame</span> (<span class="tt">port</span>) take its frames apart, with each step's CPU time as the board measured it. A frame drawn in strips is drawn whole for it, then strips go on. The board sends each step as it draws it (<span class="tt">FrameDebug::StreamTo</span>), its pixels compressed without loss (<span class="tt">EncodePixels</span>), so it never holds the frame: a 1024x600 frame of 175 steps came in 25 s at 921600 baud.</li>
+<li>Code moved off C idioms, with no change in behaviour: <span class="tt">[[maybe_unused]]</span> in place of <span class="tt">(void)x</span>, <span class="tt">()</span> in place of <span class="tt">(void)</span> in parameter lists, no hand-written <span class="tt">!=</span> where C++20 makes it from <span class="tt">==</span>, <span class="tt">std::unique_ptr</span> in place of <span class="tt">delete</span> on each error path, <span class="tt">std::array</span> in place of a C array of pairs.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+Changed</h2>
+<ul>
+<li>A frame taken apart compares each step in the frame's own format and turns only what changed into RGBA, rather than the whole picture at every step.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
+Fixed</h2>
+<ul>
+<li><b>Blend tables go to PSRAM once internal RAM is full.</b> Each one internal RAM had no room for was refused and logged, about 40 ms over the serial port, every time a new tint faded: on the CrowPanel with WiFi on, twenty stalls in two minutes. Internal RAM is asked once.</li>
+<li>Tests: fades with internal RAM full, their tables in PSRAM and internal RAM asked once (<span class="tt">BlendTablesMemoryTests.cpp</span>).</li>
+<li><b>Development builds compile for 2D-only boards.</b> The device tweaks' <span class="tt">move</span>, <span class="tt">turn</span> and <span class="tt">where</span> used the third axis, which a 2D board's objects lack. They now exist only in 3D builds.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
+0.50.1</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
 Added</h2>
 <ul>
 <li><span class="tt">IScanOrderedDisplay::WillPresentWholeFrames()</span>: rendering calls it once set up for whole frames, before a scene loads, so a display can make the buffers it sends them through while the memory is still there.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md7"></a>
 Fixed</h2>
 <ul>
 <li><b>Builds for a Pico again.</b> The Render Profiler's GPU spans and the GPU counters list locked with <span class="tt">std::mutex</span>, which the Pico SDK's C++ library does not have, so every PicoCalc build failed. Where there are no threads the lock does nothing.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
-0.50.0</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-Added</h2>
-<ul>
-<li><b>Shader Cost window</b> (Tools &gt; Rendering &gt; Shader Cost): where a package measures shaders for a GPU (deki-mali for Mali), what each program of the <span class="tt">.shader</span> selected in the Asset Browser costs there: cycles a pixel and a vertex, registers, thread occupancy, bytes spilled and 16-bit math. The GPU picked first is the one the project's boards name (a platform's <span class="tt">gpu</span> option). A <span class="tt">.shader</span>'s Inspector lists the programs it compiled to and opens the window. <span class="tt">shader_cost</span> gives agents the same. Packages measure through <span class="tt">ShaderCostSource</span> (<span class="tt">editor/ShaderCost.h</span>).</li>
-<li><b>The GPU's own counters in <span class="tt">device_timing</span></b>: where a package reads a GPU's hardware counters (deki-mali on a Mali), a development build's measurement also says what the GPU did a frame: busy cycles, pixel and vertex work, pixels shaded per screen pixel, triangles, memory read and written. Nothing to set up in a scene: packages add a <span class="tt">GpuCounterSource</span> (<span class="tt">GpuCounters.h</span>) when linked in, and nothing is read until a measurement asks.</li>
-<li><b><span class="tt">move &lt;path&gt; x y z</span></b>, a device tweak: puts an object at that place in the world on a development build, as <span class="tt">hide</span>, <span class="tt">show</span> and <span class="tt">set</span> change it.</li>
-<li><b>More device tweaks</b>: <span class="tt">turn &lt;path&gt; &lt;x&gt; &lt;y&gt;</span> turns an object (a camera's pitch and yaw, in radians), <span class="tt">where &lt;path&gt;</span> says the <span class="tt">move</span> and <span class="tt">turn</span> lines that put it back, a name with spaces goes in double quotes, and <span class="tt">set</span> takes one part of a vector as <span class="tt">field.x</span>, <span class="tt">.y</span> or <span class="tt">.z</span> (a Mesh's <span class="tt">shaderParams.z</span>).</li>
-<li><b><span class="tt">device_screen</span></b>: an editor tool that saves what a development build's screen shows on a device as a PNG, over the Frame Debugger's link (its <span class="tt">screenshot</span> command): the frame as the window shows it, read before the swap, or the engine's frame buffer without OpenGL.</li>
-<li><b>Worker contexts</b>: <span class="tt">GLContext::StartWorker</span> makes a context sharing the display's on the calling thread, to compile in away from the frame, where the display's host gives one (<span class="tt">Host::startWorker</span>, <span class="tt">endWorker</span>; <span class="tt">OffersWorkers</span>); and <span class="tt">GL::Finish</span>.</li>
-<li><b>Ambient light by sky and ground</b>: an ambient Light's Sky And Ground lights what faces up in its colour and what faces down in its new Ground Color, blended by how far a surface faces up (<span class="tt">Light::FromBelow</span>). 2D is lit by the two halfway.</li>
-<li><b>Frame Debugger</b> (Tools &gt; Rendering): one frame of the Play view taken apart step by step: each renderer, pass and clear in the order it drew, the picture as it was after any of them with what it changed outlined, and what drew it. <span class="tt">FrameDebug.h</span> takes the frame; a package says what it drew with <span class="tt">FrameDebug::AddStep</span>, into the frame or a picture of its own. A step can carry its draw calls and what the GPU took for each (<span class="tt">FrameDebug::TimeLastStep</span>): the list then has a GPU ms column, a chosen step opens into its draw calls, and Costliest First puts the dearest at the top. Each step has the CPU's time too, which is what the 2D takes in a frame taken apart. Taking a frame pauses the game on it until Continue, as in Unity; taking another while paused draws one more frame.</li>
-<li><b>The Frame Debugger on a device.</b> A development build (<span class="tt">DEKI_DEVELOPMENT</span>) keeps the Frame Debugger and listens on the device's own loopback address (<span class="tt">FrameDebugLink.h</span>, port 47821). The window's Device source reaches it through an SSH tunnel, as installs do, so nothing is open on the network: take a frame there and it pauses the game on the device, comes back with its steps, pictures and the GPU time of each draw, and Continue lets the game go on. <span class="tt">FrameDebug::Pack</span> and <span class="tt">Unpack</span> carry a frame as bytes. Winsock is linked on Windows for it.</li>
-<li><span class="tt">GLPresenter::KeepFrameWhenShown</span> keeps the frame's depth too, when given a framebuffer for it (deki-3d's <span class="tt">uLastFrameDepth</span>), and keeps the frame before 2D is drawn over the meshes (<span class="tt">KeepFrameNow</span>): water reflecting the screen showed an FPS counter and menus.</li>
-<li><b>Profiling scopes</b> on the render system's paths, the 2D renderer and each render pass on each object, by the pass's name: the editor Profiler's Timeline shows where the frame's render time goes.</li>
-<li><b><span class="tt">GL::TexImage3D</span></b>, optional, for array textures (deki-3d).</li>
-<li><b>Where the GPU ran each stage.</b> For a timeline, <span class="tt">GpuTimer</span> timestamps each stage on desktop OpenGL 3.3 and puts it on the CPU's steady clock: <span class="tt">RenderProfiler::WantGpuSpans</span> and <span class="tt">TakeGpuSpans</span>, apart from the rest of the render profiler. The editor's Profiler draws them in its Timeline. <span class="tt">GL::QueryCounter</span> and <span class="tt">GL::GetInteger64v</span>, optional, desktop only.</li>
-<li><b>What the GPU spends on each stage of a frame.</b> While the render profiler is on, <span class="tt">DekiGL::GpuTimer</span> times the 2D, its uploads, layers and lights, and showing the frame with timer queries, read a few frames late so nothing waits: <span class="tt">RenderProfiler::TakeGpu</span>. The Render Profiler window shows them above its table for the Play view. Desktop OpenGL 3.3, or OpenGL ES with <span class="tt">EXT_disjoint_timer_query</span>, from 120 frames in: the Mali-G31's driver faulted GPU jobs when a game's first frames were timed.</li>
-<li><b>Versions of a shader use.</b> <span class="tt">ShaderUse::defines</span> are set for every program of the use, so two uses with the same hooks and text and different defines are two versions of one program, both compiled for every <span class="tt">.shader</span> that has the hooks. deki-3d's <span class="tt">mesh</span> and <span class="tt">mesh-cutout</span> are one.</li>
-<li><b>A splash screen with the Deki logo.</b> The <span class="tt">splash</span> feature shows the logo when the game starts, before its startup scene: the icon falls in with its eyes squeezed shut, lands, opens them and blinks, the landing makes the letters jump, and the logo fades to black; the startup scene loads 1.7 seconds after it first shows. It is off until a project turns it on in its build features, and a build without it leaves the splash out. The icon is drawn from the brand's shapes and the letters from masks of about half a kilobyte, so it adds almost nothing to the firmware; while it plays it uses about 19 KB of RAM, freed when the game starts. It is drawn at a whole-number scale for the screen (2x from 640 by 480, and so on). The engine opens it through <span class="tt">Deki::BootSplash</span>.</li>
-<li>Scaled sprites onto RGB565 at a whole-number scale (2x, 3x... up to 8x), flipped across or down or not, take a path of their own (<span class="tt">WholeScaleRows_RGB565</span>): each source pixel is decoded and tinted once for the block it covers, and a source row's runs are worked out once for every target row it covers; opaque stretches are copied, translucent pixels blended. The same pixels as before (checked against the pipeline at 2x, 3x, mixed scales, flipped and clipped). On an ESP32-P4 the farm's 2x sprites went from 13 to 9.8 ms. Every RGB565 board takes it; not yet measured on the T-Deck.</li>
-<li><span class="tt">QuadBlit::RegisterParallelRows</span>: a platform with a core to spare draws the lower half of a large blit's rows there while the calling core draws the upper half, for the copy, tinted, scaled, whole-scale and blended row paths onto RGB565. Rows never overlap, so the pixels are the same (checked with the halves on two threads at once). deki-esp32-integration registers it on the ESP32-P4.</li>
-<li><span class="tt">QuadBlit::RegisterRectCopy</span>: a platform whose DMA copies memory faster than its CPU copies a large plain RGB565 copy as one rectangle. Over whole rows of the target it may go on while the CPU draws: a blit then waits only until the copy has passed the rows it touches, a pass writing on its own (<span class="tt">BeforeWriting</span>) for all of it, and the render system for the rest before the frame is shown (<span class="tt">QuadBlit::FinishCopies</span>). deki-esp32-integration registers it on the ESP32-P4, where it took the farm's map from 16 ms of CPU to 1.3.</li>
-<li><span class="tt">IScanOrderedDisplay::SendsPartOfAStrip</span>: a display that sends only the part of a strip it is told, of any width, says so, and a strip that changed in part is drawn only there instead of across its whole rows. The default is no, as before. With two cores, such a frame's parts are played back on both, half their rows each (<span class="tt">QuadBlit::PlayRecording</span> takes the columns to draw), when that saves more than recording the frame costs (<span class="tt">SetRecordCostPixels</span>, 32768 pixels of drawing by default). What changes apart along such a strip (a picture at one end, a widget at the other) is drawn and sent as separate parts, up to four, rather than one across the space between; gaps cheaper to draw than a part are drawn with them. deki-display's DSI panels say yes.</li>
-<li><span class="tt">IScanOrderedDisplay::EndStrips</span>: called once a frame's last strip has been sent, for a display that puts strips together into frames (deki-display's DSI panels). The default does nothing.</li>
-<li>Strips drawn on two cores, where the platform has one to spare (<span class="tt">RegisterParallelRows</span>; deki-esp32-integration registers it on the ESP32-P4): the frame is recorded once, walking the scene once, and each strip is drawn from the recording on both cores, half its rows each. A recording keeps every Blit, BlitScaled and BlitRuns into it and the frame's clear (<span class="tt">QuadBlit::BeginRecording</span>, <span class="tt">PlayRecording</span>); playing back uses no state of QuadBlit's shared between threads. Anything that writes the frame other than by blits (a pass writing into it itself, lighting) gives the recording up, and the frame is drawn as before, retried after 120 frames. A frame redrawn in parts (<span class="tt">redrawChanges</span>) can be too, when asked (<span class="tt">SetTwoCoresForParts</span>, off by default: on the Elecrow 9" the second
-  core playing such frames back, frame after frame while something moved,
-  made the panel's brightness flicker, where one core drawing the same
-  pixels did not), once its
-  changed rows reach 12% of the screen's (&lt;tt&gt;kTwoCoresFromRows&lt;/tt&gt;; below that,
-  recording costs more than the second core saves): only the rows of each
-  strip that changed are played back and sent, strips without changes not
-  at all. Strips of columns and a kept or captured frame are drawn as
-  before. The same pixels (checked against whole frames, strips of odd
-  heights, rows down and up, in buffers of the renderer's or lent by the
-  display). On the Elecrow 9" the farm in strips went from 41 to 52 fps; a smart home panel's scene changes, redrawn in parts, from 37.5 to 41.6 fps at worst.</li>
-<li><span class="tt">QuadBlit::SetScaledCacheLimits</span>: a platform with memory to spare lets the scaled cache hold more than its 256 KB and 64 sizes. <span class="tt">RenderProfiler::AddPath</span> takes a count of blits (1 by default).</li>
-<li>A plain opaque RGB565 source at a whole-number scale takes a path of its own (<span class="tt">RepeatRows</span>): each pixel repeated across a row as stored, the row then copied down. The same pixels as before (checked against the pipeline at 2x, 3x and 4x, clipped).</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-Changed</h2>
-<ul>
-<li><span class="tt">minEngine</span> 0.50.0: uses what is new in engine 0.50.0, so an older editor keeps this package's previous version.</li>
-<li><span class="tt">DeferredClear::runLit</span> is gone: the clear is never lit, so it always runs plain (<span class="tt">run</span>). A frame of only the clear is not lit, so nothing needs the lit clear any more.</li>
-<li><span class="tt">QuadBlit::WatchWrites</span>: notes the next write into a buffer, by a blit or a pass that says so (<span class="tt">BeforeWriting</span>, <span class="tt">NoteWritten</span>).</li>
-<li>A strip drawn whole leaves its clear to the renderer, as a whole frame does: a pass that covers the strip takes it instead of drawing over it (a map's view copy then copies its rows as they are, not blended). The same pixels as before.</li>
-<li>Objects outside a strip are passed over in the frame's later strips outside their reach (outside the whole view, in all of them), instead of being looked at in every strip until the one they draw in. On an ESP32-P4 strips of the farm went from about 1,550 objects looked at a frame to 950.</li>
-<li>In Auto, a display that offers strips (<span class="tt">RegisterScanOrderedDisplay</span>) gets them when its whole frame does not fit in internal RAM, whether or not it takes partial frames.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
-Fixed</h2>
-<ul>
-<li><b>Lights changed the camera's clear colour.</b> The 2D light was laid over the whole frame, so the clear colour was lit with what was drawn on it: a sky of <span class="tt">#9CCBEA</span> under a sun and an ambient light adding up to 1.65 came out white, and in a scene of lit meshes the clear colour was all the 2D light fell on. <span class="tt">litUpToSortOrder</span> could not stop it. Now lights light what is drawn and never the clear colour, as in Unity and Godot: it shows as set wherever nothing covers it, and through what covers it in part (a soft edge, a translucent sprite) by as much as shows. What is drawn under the light goes into a layer of its own (the frame's size, 3 bytes a pixel, in external memory where there is some, kept while the scene has lights), which is lit and laid over the frame. A first draw that covers the whole view opaquely needs no layer and is drawn and lit as before, and so is a camera that does not clear. With no memory for the layer the log says so once and the clear colour is lit as before. On the GPU the frame's alpha keeps the two apart (<span class="tt">BlitSink::BeginLit</span>, <span class="tt">QuadBlit::BeginLitSinkFrame</span>). With nothing drawn under the light, no 2D light is laid at all. Not yet measured on a board: a lit 2D scene with no full-screen background pays a pass over what it draws to lay the layer.</li>
-<li><b>The Render Profiler window opens.</b> It called ImGui without the context the editor hands a package, and faulted on its first frame.</li>
-<li><b>Drawing in strips while redrawing only what changed left old pieces on a panel without tear-free sync.</b> A strip that changed in part was drawn only across the change, in a buffer every strip shares, but such a panel (deki-display's, on a PicoCalc for one) sends whole rows of what it is told: the rest of each row went out with what another strip had left there. A strip of rows that changed is now drawn across its whole width.</li>
-<li>2D lighting builds where the C++ library has no threads (a Raspberry Pi Pico build): it lights the frame on one thread there.</li>
-<li>A copy the platform left running into a strip (<span class="tt">RegisterRectCopy</span>) is finished before the strip is sent.</li>
-<li>Redrawing only what changed: an object switched on or off redrew every object drawn after it, all over the screen, because each one's place in the draw order had moved by one. A renderer's place in the order no longer counts as a change by itself; one that drew before another last frame and after it now is drawn again whole, and objects that come or go redraw their own area, as before (<span class="tt">RedrawChanges.AnObjectSwitchedOnOrOffRedrawsOnlyItsArea</span>: 144 pixels sent where 592 were; <span class="tt">ABlockMovedInTheDrawOrderIsRedrawn</span>).</li>
-</ul>
 <p>이전 릴리스: <a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a></p>
 <hr  />
-<p>패키지의 리플렉션 데이터에서 생성했습니다(엔진 0.50.1). 속성 이름은 씬 파일에서 쓰는 키입니다. 이름을 바꿔도 별칭이 유지됩니다(<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">호환성</a>). </p>
+<p>패키지의 리플렉션 데이터에서 생성했습니다(엔진 0.60.0). 속성 이름은 씬 파일에서 쓰는 키입니다. 이름을 바꿔도 별칭이 유지됩니다(<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">호환성</a>). </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
