@@ -294,7 +294,7 @@ public:
                     m_Ports = EnumerateSerialPorts();
                     for (const std::string& p : m_Ports)
                     {
-                        if (ImGui::Selectable(p.c_str(), p == m_Port))
+                        if (SchematicComboRow(p.c_str(), p == m_Port))
                         {
                             m_Port = p;
                         }
@@ -311,7 +311,7 @@ public:
                     {
                         char label[32];
                         std::snprintf(label, sizeof(label), Tr("%d seconds"), seconds);
-                        if (ImGui::Selectable(label, seconds == m_Seconds))
+                        if (SchematicComboRow(label, seconds == m_Seconds))
                         {
                             m_Seconds = seconds;
                         }
@@ -324,12 +324,12 @@ public:
             ImGui::SetNextItemWidth(-Metrics::kInspectorRightPad * dpi);
             if (SchematicBeginCombo("##frames", m_OnlySlow ? Tr("Only slow frames") : Tr("Every frame")))
             {
-                if (ImGui::Selectable(Tr("Every frame"), !m_OnlySlow) && m_OnlySlow)
+                if (SchematicComboRow(Tr("Every frame"), !m_OnlySlow) && m_OnlySlow)
                 {
                     m_OnlySlow = false;
                     ApplySlowFrames();
                 }
-                if (ImGui::Selectable(Tr("Only slow frames"), m_OnlySlow) && !m_OnlySlow)
+                if (SchematicComboRow(Tr("Only slow frames"), m_OnlySlow) && !m_OnlySlow)
                 {
                     m_OnlySlow = true;
                     if (m_SlowerThanMs <= 0.0f)
