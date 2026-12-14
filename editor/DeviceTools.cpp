@@ -105,7 +105,7 @@ public:
     {
         if (!LinkDeviceLooksRight(device))
         {
-            error = "the device must be user@host, e.g. root@192.168.0.133 (or set it once in the Frame Debugger)";
+            error = "the device must be user@host, e.g. root@192.168.1.50 (or set it once in the Frame Debugger)";
             return false;
         }
         if (device != m_Device)

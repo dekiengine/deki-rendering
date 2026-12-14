@@ -8,6 +8,12 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Changed
+- Examples and hints show the device at `192.168.1.50`, a typical home
+  network address, in place of one from the developer's own network.
+
 ## 0.60.0
 
 ### Added
