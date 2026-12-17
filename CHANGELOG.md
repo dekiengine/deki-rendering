@@ -10,9 +10,29 @@ alongside one that has them.
 
 ## Unreleased
 
+### Added
+- **A camera can keep a layout whole on a narrower screen**
+  (*Ortho Least Width*): where the width would be cut off at the sides, it is
+  all shown smaller instead. One layout made for 1024x600 then fits 800x480,
+  480x320 and 320x240. Off (0) by default, so nothing changes by itself.
+- **Pictures with a filter stay smooth when drawn smaller, on a board too.**
+  An image set to *Bilinear* or *Trilinear* is averaged down to the size it is
+  drawn at, so an icon's thin lines no longer come out broken. It is done once
+  for each size and kept. Images set to *Point* (pixel art, the default) are
+  drawn as before.
+
 ### Changed
+- **What a solid shape hides is not drawn.** A filled shape in a solid colour
+  (a card, a panel, a button) now counts as covering what lies behind it, as
+  opaque pictures already did, and is filled instead of read from its mask.
+  A part of the screen wholly under one is not cleared first either.
 - Examples and hints show the device at `192.168.1.50`, a typical home
   network address, in place of one from the developer's own network.
+
+### Fixed
+- **An icon could show another icon's picture on the ESP32-P4.** The copy
+  the chip's blender reads outlived the scaled picture it was made from, and
+  was drawn for the next one that got the same memory.
 
 ## 0.60.0
 

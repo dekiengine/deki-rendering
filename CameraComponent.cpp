@@ -31,8 +31,14 @@ float CameraComponent::GetPixelsPerMeter(int bufferWidth, int bufferHeight) cons
         return m_FixedPixelsPerMeter;
     }
 
-    (void)bufferWidth;  // the height is fixed; the width follows the screen
-    return Deki::OrthoPixelsPerMeter(bufferHeight, orthoHeight, pixelPerfect,
+    // The height is fixed and the width follows the screen, unless that shows
+    // less than the least width: then the height grows until it fits.
+    float shown = orthoHeight;
+    if (orthoLeastWidth > 0.0f && bufferWidth > 0)
+    {
+        shown = std::max(shown, orthoLeastWidth * static_cast<float>(bufferHeight) / static_cast<float>(bufferWidth));
+    }
+    return Deki::OrthoPixelsPerMeter(bufferHeight, shown, pixelPerfect,
                                      Deki::EngineSettings::Global().pixelsPerMeter);
 }
 

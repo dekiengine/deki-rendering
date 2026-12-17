@@ -377,6 +377,38 @@ TEST_F(RectBlendTest, AColourThatChangesEveryFrameGetsNoCopy)
     EXPECT_LE(QuadBlit::BlendCopyEntries(), 384u);
 }
 
+// A picture drawn scaled is blended from a copy of its scaled copy. That one
+// goes soon after it is last drawn, and its memory to another picture's: the
+// blender's copy must go with it, or the other picture shows this one.
+TEST_F(RectBlendTest, ACopyOfAScaledCopyGoesWithIt)
+{
+    if (!TargetIsTheProcessors())
+    {
+        GTEST_SKIP();
+    }
+    const std::vector<uint8_t> icon = Picture(48, 48, true);
+    QuadBlit::RegisterRectBlend(&Blend, 100, 100000);
+    for (int frame = 0; frame < 6; ++frame)
+    {
+        std::vector<uint16_t> target = Target();
+        QuadBlit::Source s = QuadBlit::MakeSource(icon.data(), 48, 48, QuadBlit::PixelLayout::RGB565A8());
+        s.cacheScaled = true;
+        QuadBlit::ClearClipStack();
+        QuadBlit::BlitScaled(s, reinterpret_cast<uint8_t*>(target.data()), kTW, kTH, Deki::ColorFormat::RGB565, 10, 10,
+                             28, 28, 120, 140, 160, 255);
+        QuadBlit::NextFrame();
+    }
+    ASSERT_GT(QuadBlit::ScaledCacheBytes(), 0u);
+    ASSERT_GT(QuadBlit::BlendCopyBytes(), 0u);
+    for (int frame = 0; frame < 130; ++frame)
+    {
+        QuadBlit::NextFrame();
+    }
+    EXPECT_EQ(QuadBlit::ScaledCacheBytes(), 0u);
+    EXPECT_EQ(QuadBlit::BlendCopyBytes(), 0u);
+    EXPECT_EQ(QuadBlit::BlendCopyEntries(), 0u);
+}
+
 TEST_F(RectBlendTest, CopiesGoWithTheirPictureWithTheirBudgetAndWhenNotDrawn)
 {
     if (!TargetIsTheProcessors())

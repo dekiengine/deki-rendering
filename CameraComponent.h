@@ -25,6 +25,8 @@ enum class PixelGrid : uint8_t
 /// a bigger screen of the same shape shows the same world drawn bigger, and a
 /// wider one shows more at the sides:
 ///
+/// Ortho Least Width keeps a layout whole on a narrower one: it is shown smaller.
+///
 ///   Orthographic  screen_px = (world - camera) * ppm + buffer_center
 ///                 ppm = OrthoPixelsPerMeter(h, orthoHeight, ...)
 ///   Perspective   3D passes (deki-3d) use fieldOfView, vertical. Sprites
@@ -54,6 +56,15 @@ public:
     DEKI_VISIBLE_WHEN(projection, Orthographic)
     DEKI_EXPORT
     float orthoHeight = 15.0f;
+
+    DEKI_TOOLTIP("The least world it shows across. A screen too narrow for that at the Ortho Height shows it all "
+                 "smaller, with more above and below, where it would cut the sides off. So one layout fits screens "
+                 "of other shapes whole. 0: the width only follows the screen.")
+    DEKI_UNIT(Distance)
+    DEKI_RANGE(0.0f, 100000.0f)
+    DEKI_VISIBLE_WHEN(projection, Orthographic)
+    DEKI_EXPORT
+    float orthoLeastWidth = 0.0f;
 
     DEKI_TOOLTIP("For pixel art. Scales by whole numbers only, so every art pixel is the same size on screen, and "
                  "keeps the camera and everything drawn on whole pixels. Rounds down: the camera shows a little more "
@@ -108,7 +119,8 @@ public:
     CameraComponent();
     virtual ~CameraComponent() = default;
 
-    // ICamera: scale for a buffer of this size (its height over orthoHeight).
+    // ICamera: scale for a buffer of this size (its height over orthoHeight,
+    // or less where orthoLeastWidth would not fit).
     float GetPixelsPerMeter(int bufferWidth, int bufferHeight) const override;
     float GetOrthoHeight() const override { return orthoHeight; }
     void SetOrthoHeight(float meters) override { orthoHeight = meters; }

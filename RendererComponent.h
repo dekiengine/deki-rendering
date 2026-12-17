@@ -52,6 +52,9 @@ struct DrawView
 };
 const DrawView& CurrentDrawView();
 void SetCurrentDrawView(const DrawView& view);
+/// The pixels per world meter of the frame drawn last, also between frames,
+/// for code that moves things by whole pixels. 0 until one is drawn.
+float LastDrawnPixelsPerMeter();
 
 /// Base class for renderable components (sprites, particles). A subclass
 /// produces its pixels at 1x in RenderContent; the renderer applies position,

@@ -1224,3 +1224,155 @@ TEST(StripFeatures, FramesRedrawnInPartStayOnOneCoreUnlessAsked)
     }
     QuadBlit::RegisterParallelRows(nullptr, 0);
 }
+
+namespace
+{
+
+// A panel with cut corners as a shape draws one: a mask in one colour that
+// says where its rows are solid.
+class MaskPanel : public RendererComponent
+{
+public:
+    static const Deki::ComponentTypeInfo kTypeInfo;
+    MaskPanel() { SetTypeInfo(&kTypeInfo); }
+
+    uint8_t colour[4] = { 30, 60, 120, 255 };
+    bool saysSolid = true;
+
+    void Make(int32_t newW, int32_t newH)
+    {
+        w = newW;
+        h = newH;
+        m_Mask.assign(static_cast<size_t>(w) * h, 0);
+        m_Solid.assign(static_cast<size_t>(h) * 2, 0);
+        for (int32_t y = 0; y < h; ++y)
+        {
+            const int32_t inset = std::max({ 0, 4 - y, 4 - (h - 1 - y) });
+            for (int32_t x = inset; x < w - inset; ++x)
+            {
+                const bool edge = x == inset || x == w - inset - 1;
+                m_Mask[static_cast<size_t>(y) * w + x] = edge ? 130 : 255;
+            }
+            m_Solid[y * 2] = static_cast<int16_t>(inset + 1);
+            m_Solid[y * 2 + 1] = static_cast<int16_t>(w - inset - 1);
+        }
+        m_Revision = QuadBlit::NextRevision();
+    }
+    bool GetContentExtents(float& outW, float& outH) const override
+    {
+        outW = w / 16.0f;
+        outH = h / 16.0f;
+        return true;
+    }
+    bool GetContentVersion(uint32_t& outVersion) const override
+    {
+        outVersion = m_Revision;
+        return true;
+    }
+    bool RenderContent(const Deki::Object*, QuadBlit::Source& outSource, float& outPivotX, float& outPivotY,
+                       uint8_t& tr, uint8_t& tg, uint8_t& tb, uint8_t& ta) override
+    {
+        outSource = QuadBlit::MakeSource(m_Mask.data(), w, h, QuadBlit::PixelLayout::Alpha8(), false,
+                                         saysSolid ? m_Solid.data() : nullptr);
+        outSource.pixelsPerMeter = 16.0f;
+        outSource.revision = m_Revision;
+        outPivotX = outPivotY = 0.5f;
+        tr = colour[0];
+        tg = colour[1];
+        tb = colour[2];
+        ta = colour[3];
+        return true;
+    }
+
+private:
+    int32_t w = 0, h = 0;
+    uint32_t m_Revision = 0;
+    std::vector<uint8_t> m_Mask;
+    std::vector<int16_t> m_Solid;
+};
+const Deki::ComponentTypeInfo MaskPanel::kTypeInfo =
+    Deki::MakeHandWrittenTypeInfo<MaskPanel, RendererComponent>(/*declaresUpdate=*/false);
+
+}  // namespace
+
+// Rows of a list scrolling over a picture, each a panel that says where it is
+// solid: what lies behind that is not drawn, nor cleared, and the display
+// shows what drawing everything shows. Fading or growing, it hides nothing.
+TEST(StripFeatures, ASolidPanelHidesWhatLiesBehindItAndNothingElse)
+{
+    for (Deki::ColorFormat fmt : kFormats)
+    {
+        for (bool part : { false, true })
+        {
+            Fixture f(fmt, 8, true, part);
+            f.display.partOfStrip = part;
+            auto* back = new Deki::Object("back");
+            f.scene.AddObject(back);
+            auto* picture = back->AddComponent<PictureSprite>();
+            picture->w = 64;
+            picture->h = 44;
+            picture->Make(3);
+            picture->sortingOrder = -5;
+            std::vector<Deki::Object*> rows;
+            for (int i = 0; i < 4; ++i)
+            {
+                auto* o = new Deki::Object("row");
+                auto* panel = o->AddComponent<MaskPanel>();
+                panel->Make(56, 12);
+                panel->colour[0] = static_cast<uint8_t>(30 + 50 * i);
+                panel->sortingOrder = -2;
+                o->SetY(1.2f - 0.8f * static_cast<float>(i));
+                f.scene.AddObject(o);
+                rows.push_back(o);
+            }
+            for (int frame = 0; frame < 30; ++frame)
+            {
+                for (Deki::Object* o : rows)
+                {
+                    o->SetY(o->GetY() + (frame % 7 < 4 ? 1.0f : -2.0f) / 16.0f);
+                }
+                f.mover->SetX(-1.5f + 0.1f * static_cast<float>(frame));
+                if (frame == 12)
+                {
+                    rows[1]->GetComponent<MaskPanel>()->colour[3] = 140;
+                }
+                if (frame == 18)
+                {
+                    rows[2]->SetScaleX(1.1f);
+                }
+                if (frame == 24)
+                {
+                    rows[0]->GetComponent<MaskPanel>()->Make(40, 20);
+                }
+                f.Frame();
+                ASSERT_EQ(f.display.frame, f.WholeFrame()) << "frame " << frame << ", parts " << part;
+            }
+        }
+    }
+}
+
+// A part of the frame wholly under a solid panel is not cleared first.
+TEST(StripFeatures, APartUnderAPanelIsNotCleared)
+{
+    for (bool says : { true, false })
+    {
+        Fixture f(Deki::ColorFormat::RGB565, 8, true, true);
+        f.display.partOfStrip = true;
+        auto* o = new Deki::Object("panel");
+        auto* panel = o->AddComponent<MaskPanel>();
+        panel->saysSolid = says;
+        panel->Make(64, 44);
+        panel->sortingOrder = -2;
+        f.scene.AddObject(o);
+        f.Frame();
+        f.mover->SetX(-1.0f);
+        f.mover->SetY(-0.2f);
+        f.Frame();
+        f.stripRenderer.covers.clear();
+        f.mover->SetX(-0.5f);
+        f.Frame();
+        ASSERT_FALSE(f.stripRenderer.covers.empty());
+        EXPECT_EQ(f.stripRenderer.covers.back(), says);
+        EXPECT_EQ(f.display.frame, f.WholeFrame());
+    }
+}

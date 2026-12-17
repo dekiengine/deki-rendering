@@ -76,7 +76,31 @@ bool Standard2DRenderer::CoversView(const RenderContext& ctx) const
 {
     // A later strip replays what the first recorded, cover included. The
     // first strip is not known until it is drawn, so it is cleared.
-    return m_PlanCovers && ctx.contentFrame != 0 && ctx.contentFrame == m_PlanFrame;
+    if (ctx.contentFrame == 0 || ctx.contentFrame != m_PlanFrame)
+    {
+        return false;
+    }
+    return m_PlanCovers || PartIsCovered(ctx);
+}
+
+bool Standard2DRenderer::PartIsCovered(const RenderContext& ctx) const
+{
+    // Only where the occluders are what lies on top: no light cast over the
+    // frame, no GPU drawing it, no step of it captured.
+    if (m_Occluders.empty() || m_Lighting.On() || m_SinkFrame || FrameDebug::Capturing())
+    {
+        return false;
+    }
+    const Deki::Rect local = ctx.redraw.Empty() ? Deki::Rect{ 0, 0, ctx.width, ctx.height } : ctx.redraw;
+    const Deki::Rect part{ local.left + ctx.viewLeft, local.top + ctx.viewTop, local.right + ctx.viewLeft,
+                           local.bottom + ctx.viewTop };
+    // One of them over all of it: a panel or a background.
+    return std::any_of(m_Occluders.begin(), m_Occluders.end(),
+                       [&](const Occluder& o)
+                       {
+                           return o.rect.left <= part.left && o.rect.top <= part.top && o.rect.right >= part.right &&
+                                  o.rect.bottom >= part.bottom;
+                       });
 }
 
 void Standard2DRenderer::RunClear()
@@ -684,10 +708,13 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 // drawn over, and the frame's parts leave it out.
                 g.drawIndex = drawIndex;
                 Deki::Rect occluder{};
-                // Pictures only, whose rect is found once: a mask or text
-                // made again (a new revision) would be walked every frame.
+                // Pictures, whose rect is found once, and masks that say
+                // where they are solid (a filled shape): a mask or text that
+                // does not, made again (a new revision), would be walked
+                // every frame.
                 if (tintA == 255 && drawScaleX == 1.0f && drawScaleY == 1.0f && wt.rotation == 0.0f &&
-                    !useOrderedDither && !area.Empty() && ctx.buffer == m_FrameBuffer && source.bytesPerPixel > 1)
+                    !useOrderedDither && !area.Empty() && ctx.buffer == m_FrameBuffer &&
+                    (source.bytesPerPixel > 1 || source.alphaRowSpans))
                 {
                     Deki::Rect inside;
                     int32_t blitL = 0, blitT = 0, blitR = 0, blitB = 0;
@@ -1019,6 +1046,7 @@ void Standard2DRenderer::CollectSortableItems(Deki::Object* obj, std::vector<Sor
 namespace
 {
 DrawView s_CurrentDrawView;
+float s_LastDrawnPixelsPerMeter = 0.0f;
 }
 
 const DrawView& CurrentDrawView()
@@ -1029,6 +1057,15 @@ const DrawView& CurrentDrawView()
 void SetCurrentDrawView(const DrawView& view)
 {
     s_CurrentDrawView = view;
+    if (view.pixelsPerMeter > 0.0f)
+    {
+        s_LastDrawnPixelsPerMeter = view.pixelsPerMeter;
+    }
+}
+
+float LastDrawnPixelsPerMeter()
+{
+    return s_LastDrawnPixelsPerMeter;
 }
 
 void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)

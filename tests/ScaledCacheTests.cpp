@@ -143,6 +143,74 @@ TEST_F(ScaledCache, CopyOfUniformRowsGivesTheScaledBlitsPixels)
     EXPECT_EQ(got, want);
 }
 
+// Drawn smaller with a filter: averaged at its first draw, so a line thinner
+// than the pixels skipped between samples still shows, as a paler one.
+TEST_F(ScaledCache, AFilteredPictureDrawnSmallerIsAveraged)
+{
+    constexpr int kSize = 32, kSmall = 16;
+    std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 3, 0);
+    for (int y = 0; y < kSize; ++y)
+    {
+        for (int x = 0; x < kSize; ++x)
+        {
+            // One white column, the rest transparent: black, and never seen.
+            uint8_t* p = &pixels[(static_cast<size_t>(y) * kSize + x) * 3];
+            DekiPixel::Store565(p, x == 8 ? 0xFFFFu : 0x0000u);
+            p[2] = x == 8 ? 255 : 0;
+        }
+    }
+    QuadBlit::Source s = QuadBlit::MakeSource(pixels.data(), kSize, kSize, QuadBlit::PixelLayout::RGB565A8());
+    s.cacheScaled = true;
+    s.filter = Deki::TextureFilter::Trilinear;
+
+    std::vector<uint8_t> target(static_cast<size_t>(kDstW) * kDstH * 2, 0);
+    QuadBlit::ClearClipStack();
+    QuadBlit::BlitScaled(s, target.data(), kDstW, kDstH, Deki::ColorFormat::RGB565, 0, 0, kSmall, kSmall);
+    ASSERT_GT(QuadBlit::ScaledCacheBytes(), 0u) << "no copy at the first draw";
+    for (int x = 0; x < kSmall; ++x)
+    {
+        const uint16_t got = DekiPixel::Load565(&target[(static_cast<size_t>(5) * kDstW + x) * 2]);
+        if (x == 4)
+        {
+            // Half the column's light, and white still: no black from beside it.
+            EXPECT_NEAR(got >> 11, 16, 1);
+            EXPECT_NEAR((got >> 5) & 0x3F, 32, 1);
+            EXPECT_NEAR(got & 0x1F, 16, 1);
+        }
+        else
+        {
+            EXPECT_EQ(got, 0) << x;
+        }
+    }
+}
+
+// At a size that is not a whole part of its own, all of a plain picture stays
+// the colour it is.
+TEST_F(ScaledCache, AnAveragedPlainPictureKeepsItsColour)
+{
+    constexpr int kSize = 32;
+    std::vector<uint8_t> pixels(static_cast<size_t>(kSize) * kSize * 2);
+    for (size_t i = 0; i < pixels.size(); i += 2)
+    {
+        DekiPixel::Store565(&pixels[i], 0x2C51u);
+    }
+    QuadBlit::Source s = QuadBlit::MakeSource(pixels.data(), kSize, kSize, QuadBlit::PixelLayout::RGB565());
+    s.cacheScaled = true;
+    s.filter = Deki::TextureFilter::Bilinear;
+    for (int size : { 31, 23, 18, 14, 7, 1 })
+    {
+        const std::vector<uint8_t> got = Draw(s, 0, 0, size, size, 255, 255, 255, 255);
+        for (int y = 0; y < size; ++y)
+        {
+            for (int x = 0; x < size; ++x)
+            {
+                ASSERT_EQ(DekiPixel::Load565(&got[(static_cast<size_t>(y) * kDstW + x) * 2]), 0x2C51u)
+                    << size << " at " << x << "," << y;
+            }
+        }
+    }
+}
+
 // A size is only copied once it has been drawn in an earlier frame too: the
 // strips of one frame draw it several times, and that is not twice.
 TEST_F(ScaledCache, CopiesASizeOnlyInItsSecondFrame)

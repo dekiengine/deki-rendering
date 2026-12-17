@@ -1401,32 +1401,60 @@ template <bool AlphaTint>
         ToMemory565(PackRGB565(static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(bl)));
     const uint32_t tintA = p.tintA;
     const int32_t stride = SourceStride(source);
+    const int16_t* spans = source.alphaRowSpans;
     for (int32_t py = b.startY; py < b.endY; py++)
     {
-        const uint8_t* sp = source.pixels + (py - destY) * stride + (b.startX - destX);
-        uint16_t* dp = target16 + py * targetWidth + b.startX;
-        for (int32_t px = b.startX; px < b.endX; px++, sp++, dp++)
+        const uint8_t* srcRow = source.pixels + (py - destY) * stride;
+        uint16_t* dstRow = target16 + py * targetWidth;
+        const auto pixels = [&](int32_t x0, int32_t x1) __attribute__((always_inline))
         {
-            uint32_t a = *sp;
-            if (a == 0)
+            const uint8_t* sp = srcRow + (x0 - destX);
+            uint16_t* dp = dstRow + x0;
+            for (int32_t px = x0; px < x1; px++, sp++, dp++)
             {
-                continue;
-            }
-            if constexpr (AlphaTint)
-            {
-                a = Div255(a * tintA);
+                uint32_t a = *sp;
                 if (a == 0)
                 {
                     continue;
                 }
+                if constexpr (AlphaTint)
+                {
+                    a = Div255(a * tintA);
+                    if (a == 0)
+                    {
+                        continue;
+                    }
+                }
+                if (a == 255)
+                {
+                    *dp = opaque;
+                    continue;
+                }
+                *dp = Blend565(r, g, bl, a, *dp);
             }
-            if (a == 255)
-            {
-                *dp = opaque;
-                continue;
-            }
-            *dp = Blend565(r, g, bl, a, *dp);
+        };
+        if (!spans)
+        {
+            pixels(b.startX, b.endX);
+            continue;
         }
+        // The row's solid run is one colour, or that colour at the tint's
+        // alpha (Div255(255 * a) is a): the mask is read only beside it.
+        const int32_t from = std::clamp<int32_t>(destX + spans[(py - destY) * 2], b.startX, b.endX);
+        const int32_t to = std::clamp<int32_t>(destX + spans[(py - destY) * 2 + 1], from, b.endX);
+        pixels(b.startX, from);
+        if constexpr (AlphaTint)
+        {
+            for (uint16_t *dp = dstRow + from, *end = dstRow + to; tintA != 0 && dp < end; dp++)
+            {
+                *dp = Blend565(r, g, bl, tintA, *dp);
+            }
+        }
+        else
+        {
+            FillRow565(dstRow + from, to - from, opaque);
+        }
+        pixels(to, b.endX);
     }
 }
 
@@ -2492,6 +2520,7 @@ struct ScaledCopy
     const uint8_t* src = nullptr;
     int32_t srcW = 0, srcH = 0, stride = 0, bpp = 0;
     int32_t w = 0, h = 0;
+    bool smooth = false;  // averaged, not sampled (ShrinksSmoothly)
     uint32_t firstSeen = 0;
     uint32_t lastUsed = 0;
     uint8_t* pixels = nullptr;
@@ -2512,10 +2541,16 @@ std::vector<ScaledCopy> s_Scaled;
 uint32_t s_ScaledFrame = 1;
 size_t s_ScaledBytes = 0;
 
+// Drops the blender's copies made of the pixels at `src` (below).
+void DropBlendCopiesOf(const uint8_t* src);
+
 void FreeCopy(ScaledCopy& e)
 {
     if (e.pixels)
     {
+        // The next copy made may get this memory: the blender's copies are
+        // known by the address they were made from, and would show this one.
+        DropBlendCopiesOf(e.pixels);
         s_ScaledBytes -= e.bytes;
         Deki::Memory::Free(e.pixels);
         Deki::Memory::Free(e.spans);
@@ -2561,9 +2596,72 @@ bool MakeRoom(size_t need)
     return true;
 }
 
+// Is `s` drawn smaller than it is, and asks to be filtered? Sampling skips
+// pixels then, which breaks thin lines: its copy is averaged instead.
+bool ShrinksSmoothly(const Source& s, int32_t w, int32_t h)
+{
+    return s.filter != Deki::TextureFilter::Point && w <= s.width && h <= s.height;
+}
+
+// One pixel of a source being averaged, its colour weighed by its alpha.
+struct PixelSum
+{
+    uint64_t r = 0, g = 0, b = 0, a = 0;
+};
+
+// Averages `s` into `e`'s copy: each pixel of the copy is the mean of the
+// source pixels under it, those at its edges counted for the part of them it
+// covers. Colours are weighed by alpha, so what a transparent pixel holds
+// never shows at an edge.
+void AverageInto(ScaledCopy& e, const Source& s, bool alpha)
+{
+    // In 256ths of a source pixel.
+    const uint32_t xSize = (static_cast<uint32_t>(e.srcW) << 8) / static_cast<uint32_t>(e.w);
+    const uint32_t ySize = (static_cast<uint32_t>(e.srcH) << 8) / static_cast<uint32_t>(e.h);
+    const size_t rowBytes = static_cast<size_t>(e.w) * static_cast<size_t>(e.bpp);
+    for (int32_t y = 0; y < e.h; y++)
+    {
+        const uint32_t top = static_cast<uint32_t>(y) * (static_cast<uint32_t>(e.srcH) << 8) / e.h;
+        const uint32_t bottom = top + ySize;
+        uint8_t* dst = e.pixels + static_cast<size_t>(y) * rowBytes;
+        for (int32_t x = 0; x < e.w; x++, dst += e.bpp)
+        {
+            const uint32_t left = static_cast<uint32_t>(x) * (static_cast<uint32_t>(e.srcW) << 8) / e.w;
+            const uint32_t right = left + xSize;
+            PixelSum sum;
+            uint64_t area = 0;
+            for (uint32_t sy = top >> 8; (sy << 8) < bottom; sy++)
+            {
+                const uint32_t tall = std::min(bottom, (sy + 1) << 8) - std::max(top, sy << 8);
+                const uint8_t* src = s.pixels + static_cast<size_t>(sy) * e.stride + (left >> 8) * e.bpp;
+                for (uint32_t sx = left >> 8; (sx << 8) < right; sx++, src += e.bpp)
+                {
+                    const uint32_t wide = std::min(right, (sx + 1) << 8) - std::max(left, sx << 8);
+                    const uint32_t part = wide * tall;
+                    const uint64_t weight = static_cast<uint64_t>(part) * (alpha ? src[s.alphaOffset] : 255u);
+                    const uint16_t colour = DekiPixel::Load565(src);
+                    sum.r += weight * (colour >> 11);
+                    sum.g += weight * ((colour >> 5) & 0x3F);
+                    sum.b += weight * (colour & 0x1F);
+                    sum.a += weight;
+                    area += part;
+                }
+            }
+            const uint64_t half = sum.a / 2;
+            const uint64_t by = sum.a ? sum.a : 1;
+            DekiPixel::Store565(dst, static_cast<uint16_t>((((sum.r + half) / by) << 11) | (((sum.g + half) / by) << 5) |
+                                                           ((sum.b + half) / by)));
+            if (alpha)
+            {
+                dst[s.alphaOffset] = static_cast<uint8_t>((sum.a + area / 2) / area);
+            }
+        }
+    }
+}
+
 // Scales `s` into `e`'s copy with TintScaledRows' sampling, so drawing the
-// copy 1:1 gives the pixels the scaled blit would, and finds the copy's
-// opaque and transparent runs for the 1:1 paths.
+// copy 1:1 gives the pixels the scaled blit would (or, e.smooth, averages it),
+// and finds the copy's opaque and transparent runs for the 1:1 paths.
 bool MakeCopy(ScaledCopy& e, const Source& s)
 {
     const size_t rowBytes = static_cast<size_t>(e.w) * static_cast<size_t>(e.bpp);
@@ -2600,7 +2698,11 @@ bool MakeCopy(ScaledCopy& e, const Source& s)
 
     const uint32_t xStep = (static_cast<uint32_t>(e.srcW) << 16) / static_cast<uint32_t>(e.w);
     const uint32_t yStep = (static_cast<uint32_t>(e.srcH) << 16) / static_cast<uint32_t>(e.h);
-    for (int32_t y = 0; y < e.h; y++)
+    if (e.smooth)
+    {
+        AverageInto(e, s, alpha);
+    }
+    for (int32_t y = 0; !e.smooth && y < e.h; y++)
     {
         const uint8_t* srcRow =
             s.pixels + static_cast<int32_t>((static_cast<uint32_t>(y) * yStep + ((yStep - 1) >> 1)) >> 16) * e.stride;
@@ -2662,16 +2764,23 @@ bool MakeCopy(ScaledCopy& e, const Source& s)
     return true;
 }
 
+// A smooth copy of a picture up to this many pixels is made the first time it
+// is drawn: an icon would show broken for a frame, and is quickly averaged.
+constexpr int32_t kAveragedAtOnce = 64 * 64;
+
 // The copy of `s` at w x h when there is one, made now if `s` was drawn at that
-// size in an earlier frame. False: draw `s` scaled as usual.
+// size in an earlier frame (an icon that shrinks smoothly: at once). False:
+// draw `s` scaled as usual.
 bool ScaledCopyFor(const Source& s, int32_t w, int32_t h, Source& out)
 {
     const int32_t stride = SourceStride(s);
+    const bool smooth = ShrinksSmoothly(s, w, h);
+    const bool atOnce = smooth && s.width * s.height <= kAveragedAtOnce;
     ScaledCopy* found = nullptr;
     for (ScaledCopy& e : s_Scaled)
     {
         if (e.src == s.pixels && e.w == w && e.h == h && e.srcW == s.width && e.srcH == s.height &&
-            e.stride == stride && e.bpp == s.bytesPerPixel)
+            e.stride == stride && e.bpp == s.bytesPerPixel && e.smooth == smooth)
         {
             found = &e;
             break;
@@ -2704,14 +2813,19 @@ bool ScaledCopyFor(const Source& s, int32_t w, int32_t h, Source& out)
         e.bpp = s.bytesPerPixel;
         e.w = w;
         e.h = h;
+        e.smooth = smooth;
         e.firstSeen = s_ScaledFrame;
         e.lastUsed = s_ScaledFrame;
         s_Scaled.push_back(e);
-        return false;
+        if (!atOnce)
+        {
+            return false;
+        }
+        found = &s_Scaled.back();
     }
     found->lastUsed = s_ScaledFrame;
     // A size seen only this frame may be one step of an animation: wait.
-    if (!found->pixels && (found->firstSeen == s_ScaledFrame || !MakeCopy(*found, s)))
+    if (!found->pixels && ((found->firstSeen == s_ScaledFrame && !atOnce) || !MakeCopy(*found, s)))
     {
         return false;
     }
@@ -2793,6 +2907,17 @@ void EraseBlendCopy(size_t i)
     }
     s_BlendCopies[i] = s_BlendCopies.back();
     s_BlendCopies.pop_back();
+}
+
+void DropBlendCopiesOf(const uint8_t* src)
+{
+    for (size_t i = s_BlendCopies.size(); i-- > 0;)
+    {
+        if (s_BlendCopies[i].src == src)
+        {
+            EraseBlendCopy(i);
+        }
+    }
 }
 
 void ClearBlendCopies()
@@ -3455,14 +3580,18 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
     {
         scope.path = BlitPath::AlphaRows;
         uint16_t* target16 = reinterpret_cast<uint16_t*>(target);
-        if (p.hasAlphaTint)
-        {
-            AlphaRows_RGB565<true>(source, target16, targetWidth, destX, destY, bounds, p);
-        }
-        else
-        {
-            AlphaRows_RGB565<false>(source, target16, targetWidth, destX, destY, bounds, p);
-        }
+        DrawRows(bounds,
+                 [&](const BlitBounds& rows)
+                 {
+                     if (p.hasAlphaTint)
+                     {
+                         AlphaRows_RGB565<true>(source, target16, targetWidth, destX, destY, rows, p);
+                     }
+                     else
+                     {
+                         AlphaRows_RGB565<false>(source, target16, targetWidth, destX, destY, rows, p);
+                     }
+                 });
         return;
     }
 
@@ -4594,6 +4723,12 @@ bool OpaqueInterior(const Source& source, int32_t& left, int32_t& top, int32_t& 
     for (int32_t y0 = 0; y0 < h; ++y0)
     {
         int32_t lo = spans[y0 * 2], hi = spans[y0 * 2 + 1];
+        // Not even down to the last row would a block from here be bigger:
+        // most of a tall shape's rows are passed over here.
+        if (static_cast<int64_t>(hi - lo) * (h - y0) <= bestArea)
+        {
+            continue;
+        }
         for (int32_t y1 = y0; y1 < h && hi > lo; ++y1)
         {
             lo = std::max<int32_t>(lo, spans[y1 * 2]);

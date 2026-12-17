@@ -70,7 +70,8 @@ public:
     /// Yes, unless one of its passes says no (RenderPass::DrawsInStrips).
     bool DrawsInStrips(Deki::Scene* scene) const override;
     /// For the later strips of a frame whose first strip drew an opaque
-    /// image over the whole view (a full-screen background).
+    /// image over the whole view (a full-screen background), or found one
+    /// over all of the part drawn (a panel).
     bool CoversView(const RenderContext& ctx) const override;
     bool ClearsLazily() const override { return true; }
     /// Compares each renderer's draw with the last frame's: where it lands,
@@ -480,6 +481,8 @@ private:
         uint32_t drawIndex = 0;
     };
     std::vector<Occluder> m_Occluders;
+    // Whether one of them covers all that ctx draws.
+    bool PartIsCovered(const RenderContext& ctx) const;
     // those in the part being drawn, cut to it
     std::vector<Occluder> m_PartOccluders;
     // that part, whole view

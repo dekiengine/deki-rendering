@@ -153,7 +153,9 @@ struct Source
     Deki::TextureFilter filter = Deki::TextureFilter::Point;
 
     // Optional per-row opaque spans, nullptr if none: packed int16_t pairs
-    // [opaqueStart, opaqueEnd] per row.
+    // [opaqueStart, opaqueEnd] per row. An alpha-only source (a shape's mask)
+    // has its solid pixels filled without reading them, and counts as
+    // covering what lies under them (OpaqueInterior).
     const int16_t* alphaRowSpans;
 
     // False (the default): the component keeps its buffer, as every component
@@ -275,6 +277,11 @@ inline int32_t DrawnHeight(const Source& source)
 /// paths' runs instead of sampling every pixel every frame. Copies live in
 /// external memory within a fixed budget, and one not drawn for a while is
 /// dropped.
+///
+/// A source with a filter (Source::filter, the image's own setting) drawn
+/// smaller than it is has its copy averaged instead of sampled: thin lines
+/// stay whole. An icon (up to 64x64) gets that copy the first time it is
+/// drawn.
 ///
 /// NextFrame starts a frame: the render system calls it once a frame.
 void NextFrame();

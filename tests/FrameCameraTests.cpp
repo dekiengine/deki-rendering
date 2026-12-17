@@ -4,6 +4,8 @@
 // the screen, and whole-number scaling under Pixel Perfect.
 
 #include <gtest/gtest.h>
+
+#include <utility>
 #include <cmath>
 #include <cstdint>
 
@@ -112,6 +114,25 @@ TEST(FrameCamera, WidthFollowsTheScreenShape)
     EXPECT_FLOAT_EQ(VisibleHeight(*f.camera, 2560, 1080), 11.25f);
     EXPECT_GT(VisibleWidth(*f.camera, 2560, 1080), 20.0f);
     EXPECT_FLOAT_EQ(VisibleHeight(*f.camera, 240, 320), 11.25f);  // portrait
+}
+
+// A layout made for 1024x600, 64 m by 37.5 m, on screens of other shapes.
+TEST(FrameCamera, TheLeastWidthAlwaysFits)
+{
+    ScopedArtDensity art;
+    CameraFixture f;
+    f.camera->orthoHeight = 37.5f;
+    f.camera->orthoLeastWidth = 64.0f;
+    EXPECT_FLOAT_EQ(f.camera->GetPixelsPerMeter(1024, 600), 16.0f);
+    for (const auto& [w, h] : { std::pair(800, 480), std::pair(480, 320), std::pair(320, 240), std::pair(240, 320) })
+    {
+        EXPECT_NEAR(f.camera->GetVisibleWidth(w, h), 64.0f, 1e-3f);
+        EXPECT_GE(f.camera->GetVisibleHeight(w, h), 37.5f);
+        ExpectSnapshotMatchesCamera(*f.camera, w, h);
+    }
+    // A wider one shows more at the sides, as without it
+    EXPECT_FLOAT_EQ(f.camera->GetVisibleHeight(1280, 600), 37.5f);
+    EXPECT_GT(f.camera->GetVisibleWidth(1280, 600), 64.0f);
 }
 
 TEST(FrameCamera, SmallerOrthoHeightIsCloser)
