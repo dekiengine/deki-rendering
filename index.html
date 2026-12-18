@@ -83,7 +83,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.60.0</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.60.1</span>
    </div>
    <div id="projectbrief">Deki package reference</div>
   </td>
@@ -141,7 +141,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>Core rendering system with camera and renderer components</p>
-<p>Repository: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · Latest release: 0.60.0 · Needs engine 0.50.0+</p>
+<p>Repository: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · Latest release: 0.60.1 · Needs engine 0.50.0+</p>
 <p>Install with <span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span>, or from the Package Manager. The engine's own components and C++ API are in the <a href="https://dekiengine.github.io/docs/">Deki docs</a>.</p>
 <p>Shown in the editor as <b>Rendering</b>.</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -268,8 +268,15 @@ Rendering settings</h2>
 <h1 class="doxsection"><a class="anchor" id="changelog"></a>
 Changelog</h1>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.60.0</h2>
+0.60.1</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Changed</h2>
+<ul>
+<li>Examples and hints show the device at <span class="tt">192.168.1.50</span>, a typical home network address, in place of one from the developer's own network.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+0.60.0</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
 Added</h2>
 <ul>
 <li><b>The editor's Scene View draws only the edges a pan uncovers.</b> The package gives the editor a way to draw parts of a picture exactly as the whole picture draws them, the same way a board redraws what changed. Nothing changes on a device.</li>
@@ -286,7 +293,7 @@ Added</h2>
 <li><b>The frame's hand-over is a stage of its own</b>, "Finish frame" (<span class="tt">RenderProfiler::kFinish</span>): a display given a frame in strips copies in what no strip brought and may wait for its panel.</li>
 <li><b>The blitter's paths tell a fade from a tint.</b> <span class="tt">TintRowsFaded</span>, <span class="tt">RunRowsTinted</span>, <span class="tt">RunRowsFaded</span> and <span class="tt">SmoothRotatedRows</span> are counted apart from <span class="tt">TintRows</span>, <span class="tt">RunRows</span> and <span class="tt">RotatedRows</span>.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
 Changed</h2>
 <ul>
 <li><b>A renderer that did not move is not measured again.</b> Finding what changed keeps what it found for each renderer: one at the same place, under the same clip, with the same content is taken as found, and its area, cover and signature are not worked out again. Most of a frame's renderers are. A profiled frame is measured the same way, so its times are the game's own.</li>
@@ -296,33 +303,21 @@ Changed</h2>
 <li><b>The Frame Debugger takes a board's frames over its serial port.</b> A development build on a board with no network (an ESP32) answers the editor on its serial console, so the Frame Debugger window (a port such as <span class="tt">COM7</span> for the device) and <span class="tt">device_frame</span> (<span class="tt">port</span>) take its frames apart, with each step's CPU time as the board measured it. A frame drawn in strips is drawn whole for it, then strips go on. The board sends each step as it draws it (<span class="tt">FrameDebug::StreamTo</span>), its pixels compressed without loss (<span class="tt">EncodePixels</span>), so it never holds the frame: a 1024x600 frame of 175 steps came in 25 s at 921600 baud.</li>
 <li>Code moved off C idioms, with no change in behaviour: <span class="tt">[[maybe_unused]]</span> in place of <span class="tt">(void)x</span>, <span class="tt">()</span> in place of <span class="tt">(void)</span> in parameter lists, no hand-written <span class="tt">!=</span> where C++20 makes it from <span class="tt">==</span>, <span class="tt">std::unique_ptr</span> in place of <span class="tt">delete</span> on each error path, <span class="tt">std::array</span> in place of a C array of pairs.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
 Changed</h2>
 <ul>
 <li>A frame taken apart compares each step in the frame's own format and turns only what changed into RGBA, rather than the whole picture at every step.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
 Fixed</h2>
 <ul>
 <li><b>Blend tables go to PSRAM once internal RAM is full.</b> Each one internal RAM had no room for was refused and logged, about 40 ms over the serial port, every time a new tint faded: on the CrowPanel with WiFi on, twenty stalls in two minutes. Internal RAM is asked once.</li>
 <li>Tests: fades with internal RAM full, their tables in PSRAM and internal RAM asked once (<span class="tt">BlendTablesMemoryTests.cpp</span>).</li>
 <li><b>Development builds compile for 2D-only boards.</b> The device tweaks' <span class="tt">move</span>, <span class="tt">turn</span> and <span class="tt">where</span> used the third axis, which a 2D board's objects lack. They now exist only in 3D builds.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-0.50.1</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
-Added</h2>
-<ul>
-<li><span class="tt">IScanOrderedDisplay::WillPresentWholeFrames()</span>: rendering calls it once set up for whole frames, before a scene loads, so a display can make the buffers it sends them through while the memory is still there.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md7"></a>
-Fixed</h2>
-<ul>
-<li><b>Builds for a Pico again.</b> The Render Profiler's GPU spans and the GPU counters list locked with <span class="tt">std::mutex</span>, which the Pico SDK's C++ library does not have, so every PicoCalc build failed. Where there are no threads the lock does nothing.</li>
-</ul>
 <p>Earlier releases: <a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <hr  />
-<p>Generated from the package's reflection data (engine 0.60.0). Property names are the keys used in scene files. Renames keep an alias (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">compatibility</a>). </p>
+<p>Generated from the package's reflection data (engine 0.60.1). Property names are the keys used in scene files. Renames keep an alias (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">compatibility</a>). </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
