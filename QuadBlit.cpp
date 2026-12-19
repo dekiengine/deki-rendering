@@ -1146,7 +1146,21 @@ static DEKI_FAST_ATTR void FillRow565(uint16_t* dst, int32_t n, uint16_t value)
     }
     const uint32_t pair = static_cast<uint32_t>(value) | (static_cast<uint32_t>(value) << 16);
     uint32_t* dst32 = reinterpret_cast<uint32_t*>(dst);
-    for (int32_t i = 0; i < n / 2; ++i)
+    int32_t pairs = n / 2;
+    // Eight stores a turn: one a turn is a count and a branch for every two
+    // pixels, and a long row (a card's, a cleared strip's) is mostly those.
+    for (; pairs >= 8; pairs -= 8, dst32 += 8)
+    {
+        dst32[0] = pair;
+        dst32[1] = pair;
+        dst32[2] = pair;
+        dst32[3] = pair;
+        dst32[4] = pair;
+        dst32[5] = pair;
+        dst32[6] = pair;
+        dst32[7] = pair;
+    }
+    for (int32_t i = 0; i < pairs; ++i)
     {
         dst32[i] = pair;
     }
@@ -2535,7 +2549,12 @@ struct ScaledCopy
 // not made: a scaled background is cheap to sample anyway.
 size_t s_ScaledBudget = 256 * 1024;
 size_t s_ScaledMaxEntries = 64;
+// A size with no copy yet, one step of an animation, goes after two seconds
+// (at 60 frames a second). A copy is kept two minutes, within the budget,
+// which drops the oldest first: a page left and come back to shows its
+// pictures from their copies, where making them again held its first frames.
 constexpr uint32_t kScaledIdleFrames = 120;
+constexpr uint32_t kScaledKeepFrames = 7200;
 
 std::vector<ScaledCopy> s_Scaled;
 uint32_t s_ScaledFrame = 1;
@@ -2603,17 +2622,15 @@ bool ShrinksSmoothly(const Source& s, int32_t w, int32_t h)
     return s.filter != Deki::TextureFilter::Point && w <= s.width && h <= s.height;
 }
 
-// One pixel of a source being averaged, its colour weighed by its alpha.
-struct PixelSum
-{
-    uint64_t r = 0, g = 0, b = 0, a = 0;
-};
-
 // Averages `s` into `e`'s copy: each pixel of the copy is the mean of the
 // source pixels under it, those at its edges counted for the part of them it
 // covers. Colours are weighed by alpha, so what a transparent pixel holds
-// never shows at an edge.
-void AverageInto(ScaledCopy& e, const Source& s, bool alpha)
+// never shows at an edge. `Sum` holds a pixel's sums: 32 bits where they fit
+// (AverageInto), which a 32-bit processor multiplies and divides itself;
+// 64-bit ones are calls into a library, and four divisions a pixel of those
+// made a room's picture take 40 ms on a board.
+template <typename Sum>
+void AverageIntoWith(ScaledCopy& e, const Source& s, bool alpha)
 {
     // In 256ths of a source pixel.
     const uint32_t xSize = (static_cast<uint32_t>(e.srcW) << 8) / static_cast<uint32_t>(e.w);
@@ -2628,8 +2645,8 @@ void AverageInto(ScaledCopy& e, const Source& s, bool alpha)
         {
             const uint32_t left = static_cast<uint32_t>(x) * (static_cast<uint32_t>(e.srcW) << 8) / e.w;
             const uint32_t right = left + xSize;
-            PixelSum sum;
-            uint64_t area = 0;
+            Sum sumR = 0, sumG = 0, sumB = 0, sumA = 0;
+            Sum area = 0;
             for (uint32_t sy = top >> 8; (sy << 8) < bottom; sy++)
             {
                 const uint32_t tall = std::min(bottom, (sy + 1) << 8) - std::max(top, sy << 8);
@@ -2638,24 +2655,42 @@ void AverageInto(ScaledCopy& e, const Source& s, bool alpha)
                 {
                     const uint32_t wide = std::min(right, (sx + 1) << 8) - std::max(left, sx << 8);
                     const uint32_t part = wide * tall;
-                    const uint64_t weight = static_cast<uint64_t>(part) * (alpha ? src[s.alphaOffset] : 255u);
+                    const Sum weight = static_cast<Sum>(part) * (alpha ? src[s.alphaOffset] : 255u);
                     const uint16_t colour = DekiPixel::Load565(src);
-                    sum.r += weight * (colour >> 11);
-                    sum.g += weight * ((colour >> 5) & 0x3F);
-                    sum.b += weight * (colour & 0x1F);
-                    sum.a += weight;
+                    sumR += weight * (colour >> 11);
+                    sumG += weight * ((colour >> 5) & 0x3F);
+                    sumB += weight * (colour & 0x1F);
+                    sumA += weight;
                     area += part;
                 }
             }
-            const uint64_t half = sum.a / 2;
-            const uint64_t by = sum.a ? sum.a : 1;
-            DekiPixel::Store565(dst, static_cast<uint16_t>((((sum.r + half) / by) << 11) | (((sum.g + half) / by) << 5) |
-                                                           ((sum.b + half) / by)));
+            const Sum half = sumA / 2;
+            const Sum by = sumA ? sumA : 1;
+            DekiPixel::Store565(dst, static_cast<uint16_t>((((sumR + half) / by) << 11) | (((sumG + half) / by) << 5) |
+                                                           ((sumB + half) / by)));
             if (alpha)
             {
-                dst[s.alphaOffset] = static_cast<uint8_t>((sum.a + area / 2) / area);
+                dst[s.alphaOffset] = static_cast<uint8_t>((sumA + area / 2) / area);
             }
         }
+    }
+}
+
+void AverageInto(ScaledCopy& e, const Source& s, bool alpha)
+{
+    // The most a pixel's sums reach: the source pixels under it (in 256ths
+    // each way), times an alpha of 255, times a green of 63, and half the
+    // alphas more for the rounding. Under 2^32 while a pixel of the copy
+    // covers no more than four of the source.
+    const uint64_t under = static_cast<uint64_t>((static_cast<uint32_t>(e.srcW) << 8) / static_cast<uint32_t>(e.w)) *
+                           ((static_cast<uint32_t>(e.srcH) << 8) / static_cast<uint32_t>(e.h));
+    if (under <= 4u * 256u * 256u)
+    {
+        AverageIntoWith<uint32_t>(e, s, alpha);
+    }
+    else
+    {
+        AverageIntoWith<uint64_t>(e, s, alpha);
     }
 }
 
@@ -3322,7 +3357,7 @@ void NextFrame()
     }
     for (size_t i = s_Scaled.size(); i-- > 0;)
     {
-        if (s_ScaledFrame - s_Scaled[i].lastUsed > kScaledIdleFrames)
+        if (s_ScaledFrame - s_Scaled[i].lastUsed > (s_Scaled[i].pixels ? kScaledKeepFrames : kScaledIdleFrames))
         {
             EraseCopy(i);
         }
@@ -4081,15 +4116,34 @@ struct RotatedBlitArgs
     int32_t dSxDy, dSyDy;                // per-row source step
 };
 
+// Whether a and b (b > 0) are small enough to divide as 32-bit numbers, the
+// sums below included: a 64-bit division is a call into a library on a
+// 32-bit processor, some thirty times a 32-bit one, and a turned sprite
+// makes two for each of its rows.
+static inline bool DividesIn32(int64_t a, int64_t b)
+{
+    return a > -0x40000000 && a < 0x40000000 && b < 0x40000000;
+}
+
 // a / b rounded toward minus infinity, and toward plus infinity, for b > 0
 // and a of either sign.
 static inline int64_t FloorDiv(int64_t a, int64_t b)
 {
+    if (DividesIn32(a, b))
+    {
+        const int32_t a32 = static_cast<int32_t>(a), b32 = static_cast<int32_t>(b);
+        return a32 >= 0 ? a32 / b32 : -((-a32 + b32 - 1) / b32);
+    }
     return a >= 0 ? a / b : -((-a + b - 1) / b);
 }
 
 static inline int64_t CeilDiv(int64_t a, int64_t b)
 {
+    if (DividesIn32(a, b))
+    {
+        const int32_t a32 = static_cast<int32_t>(a), b32 = static_cast<int32_t>(b);
+        return a32 >= 0 ? (a32 + b32 - 1) / b32 : -(-a32 / b32);
+    }
     return a >= 0 ? (a + b - 1) / b : -(-a / b);
 }
 
@@ -4260,17 +4314,20 @@ template <bool SourceAlpha, int32_t Bpp>
         for (int32_t k = k0; k < k1; k++, dp++, sx += a.dSxDx, sy += a.dSyDx)
         {
             const int32_t ix = sx >> 16, iy = sy >> 16;
-            const uint32_t fx = (static_cast<uint32_t>(sx) >> 8) & 0xFFu, fy = (static_cast<uint32_t>(sy) >> 8) & 0xFFu;
-            const uint32_t weights[4] = { (256u - fx) * (256u - fy), fx * (256u - fy), (256u - fx) * fy, fx * fy };
-            uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0;
             // Inside the picture, where its four pixels are all opaque (most
             // of a sprite) or all clear: the same sums without the edges'
             // checks and divisions, which are most of what a pixel costs.
-            if (static_cast<uint32_t>(ix) < srcW - 1 && static_cast<uint32_t>(iy) < srcH - 1)
+            // All clear (most of an icon) is known before anything is
+            // worked out.
+            const bool inside = static_cast<uint32_t>(ix) < srcW - 1 && static_cast<uint32_t>(iy) < srcH - 1;
+            const uint8_t* s0 = nullptr;
+            const uint8_t* s1 = nullptr;
+            bool opaque = false;
+            if (inside)
             {
-                const uint8_t* s0 = source.pixels + static_cast<size_t>(iy) * stride + static_cast<size_t>(ix) * Bpp;
-                const uint8_t* s1 = s0 + stride;
-                bool opaque = true;
+                s0 = source.pixels + static_cast<size_t>(iy) * stride + static_cast<size_t>(ix) * Bpp;
+                s1 = s0 + stride;
+                opaque = true;
                 if constexpr (SourceAlpha)
                 {
                     const uint32_t all = s0[2] & s0[Bpp + 2] & s1[2] & s1[Bpp + 2];
@@ -4281,23 +4338,32 @@ template <bool SourceAlpha, int32_t Bpp>
                     }
                     opaque = all == 255;
                 }
-                if (opaque)
-                {
-                    const uint32_t v0 = Load565(s0), v1 = Load565(s0 + Bpp), v2 = Load565(s1), v3 = Load565(s1 + Bpp);
-                    const uint32_t r = (weights[0] * (v0 >> 11) + weights[1] * (v1 >> 11) + weights[2] * (v2 >> 11) +
-                                        weights[3] * (v3 >> 11) + 0x8000u) >> 16;
-                    const uint32_t g = (weights[0] * ((v0 >> 5) & 0x3Fu) + weights[1] * ((v1 >> 5) & 0x3Fu) +
-                                        weights[2] * ((v2 >> 5) & 0x3Fu) + weights[3] * ((v3 >> 5) & 0x3Fu) + 0x8000u) >> 16;
-                    const uint32_t bl = (weights[0] * (v0 & 0x1Fu) + weights[1] * (v1 & 0x1Fu) + weights[2] * (v2 & 0x1Fu) +
-                                         weights[3] * (v3 & 0x1Fu) + 0x8000u) >> 16;
-                    const uint32_t alpha = alphaTint ? tintA : 255u;
-                    if (alpha != 0)
-                    {
-                        TintPixel565(t, (r << 11) | (g << 5) | bl, alpha, dp);
-                    }
-                    continue;
-                }
             }
+            const uint32_t fx = (static_cast<uint32_t>(sx) >> 8) & 0xFFu, fy = (static_cast<uint32_t>(sy) >> 8) & 0xFFu;
+            const uint32_t weights[4] = { (256u - fx) * (256u - fy), fx * (256u - fy), (256u - fx) * fy, fx * fy };
+            uint32_t sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+            if (opaque)
+            {
+                const uint32_t v0 = Load565(s0), v1 = Load565(s0 + Bpp), v2 = Load565(s1), v3 = Load565(s1 + Bpp);
+                const uint32_t r = (weights[0] * (v0 >> 11) + weights[1] * (v1 >> 11) + weights[2] * (v2 >> 11) +
+                                    weights[3] * (v3 >> 11) + 0x8000u) >>
+                                   16;
+                const uint32_t g = (weights[0] * ((v0 >> 5) & 0x3Fu) + weights[1] * ((v1 >> 5) & 0x3Fu) +
+                                    weights[2] * ((v2 >> 5) & 0x3Fu) + weights[3] * ((v3 >> 5) & 0x3Fu) + 0x8000u) >>
+                                   16;
+                const uint32_t bl = (weights[0] * (v0 & 0x1Fu) + weights[1] * (v1 & 0x1Fu) + weights[2] * (v2 & 0x1Fu) +
+                                     weights[3] * (v3 & 0x1Fu) + 0x8000u) >>
+                                    16;
+                const uint32_t alpha = alphaTint ? tintA : 255u;
+                if (alpha != 0)
+                {
+                    TintPixel565(t, (r << 11) | (g << 5) | bl, alpha, dp);
+                }
+                continue;
+            }
+            // Whether every pixel mixed in is one colour, and which.
+            uint32_t oneColour = 0;
+            bool mixed = false;
             for (int32_t c = 0; c < 4; ++c)
             {
                 const uint32_t x = static_cast<uint32_t>(ix + (c & 1)), y = static_cast<uint32_t>(iy + (c >> 1));
@@ -4318,6 +4384,14 @@ template <bool SourceAlpha, int32_t Bpp>
                 const uint32_t v = Load565(sp);
                 // at most 65536 * 255
                 const uint32_t wa = weights[c] * alpha;
+                if (sumA == 0)
+                {
+                    oneColour = v;
+                }
+                else if (v != oneColour)
+                {
+                    mixed = true;
+                }
                 sumA += wa;
                 sumR += wa * (v >> 11);
                 sumG += wa * ((v >> 5) & 0x3Fu);
@@ -4329,9 +4403,14 @@ template <bool SourceAlpha, int32_t Bpp>
                 continue;
             }
             // The colour is what the pixels that are there mix to; how much
-            // of them there is, is the alpha.
+            // of them there is, is the alpha. Pixels of one colour mix to
+            // that colour, whatever their weights: a picture drawn in one
+            // colour (an icon, tinted) is all such pixels, and the three
+            // divisions were most of what its edges cost.
             const uint32_t half = sumA >> 1;
-            const uint32_t v = (((sumR + half) / sumA) << 11) | (((sumG + half) / sumA) << 5) | ((sumB + half) / sumA);
+            const uint32_t v =
+                !mixed ? oneColour
+                       : (((sumR + half) / sumA) << 11) | (((sumG + half) / sumA) << 5) | ((sumB + half) / sumA);
             if (alphaTint)
             {
                 alpha = Div255(alpha * tintA);

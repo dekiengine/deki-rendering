@@ -19,7 +19,9 @@ namespace DekiRendering
 ///   stays small even with hundreds of sprites;
 /// - full-coverage ratio: once the rectangles cover this fraction of the
 ///   target, the region becomes "everything", since a full push is then
-///   cheaper than the bookkeeping.
+///   cheaper than the bookkeeping. What two of them both cover counts once:
+///   a list that scrolls adds every row where it was and where it is, and
+///   counted twice that passed for most of a screen it covers three fifths of.
 /// Rectangles may overlap; treat the set as a cover, not a partition.
 class DirtyRegion
 {
@@ -53,9 +55,13 @@ public:
     /// small movement then reuses the same rectangle frame to frame.
     void Align(int32_t granularity);
 
-    /// Sum of rectangle areas. Overlaps count twice, which errs towards
-    /// "full" in the full-coverage decision.
+    /// Sum of rectangle areas, overlaps counted twice: never less than what
+    /// they cover, and kept as rectangles are added, so it costs nothing.
     int64_t CoveredArea() const;
+
+    /// What the rectangles cover together, overlaps counted once. Worked out
+    /// from the rectangles each time: ask only when CoveredArea is too much.
+    int64_t UnionArea() const;
 
     /// The rectangles. Empty when the region is empty or full: check IsFull().
     const std::vector<Deki::Rect>& Rects() const { return m_Rects; }
@@ -94,6 +100,13 @@ private:
     size_t m_MergeThreshold = 24;
     float m_FullRatio = 0.8f;
     int64_t m_Area = 0;  // the sum of the rectangles' areas
+    // What the rectangles covered together when that was last worked out,
+    // and the sum then: adding a rectangle grows what they cover by no more
+    // than it grows the sum, so it is worked out again only once the sum has
+    // grown enough to reach "everything". Forgotten when rectangles merge.
+    int64_t m_UnionKnown = 0;
+    int64_t m_AreaAtUnion = 0;
+    bool m_UnionValid = false;
     // The area from which the region is full, for the size it was worked out for.
     int64_t m_FullAt = 0;
     int32_t m_FullAtWidth = -1, m_FullAtHeight = -1;

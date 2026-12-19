@@ -371,3 +371,60 @@ TEST(DirtyRegion, ASpriteThatMovedAPixelIsOneRectangle)
     region.Add(121, 130, 141, 160);
     EXPECT_EQ(region.Rects().size(), 2u);
 }
+
+TEST(DirtyRegion, WhatTwoRectanglesShareCountsOnceTowardsFull)
+{
+    // A list that scrolls: its rows where they were and where they are, each
+    // pair lying over the next. Added up one by one they pass the line; what
+    // they cover does not.
+    DirtyRegion region;
+    region.SetFullCoverageRatio(0.65f);
+    region.Reset(1024, 600);
+    for (int32_t row : { 4, 0, 5, 1, 6, 2, 3 })
+    {
+        const int32_t top = 160 + row * 52;
+        region.Add(40, top, 984, top + 96);
+    }
+    const int64_t line = 1024 * 600 * 65 / 100;
+    EXPECT_GT(region.CoveredArea(), line);
+    EXPECT_EQ(region.UnionArea(), 944 * (6 * 52 + 96));
+    EXPECT_LT(region.UnionArea(), line);
+    EXPECT_FALSE(region.IsFull());
+    // And full once they do cover that much.
+    region.Add(0, 0, 1024, 160);
+    EXPECT_TRUE(region.IsFull());
+}
+
+TEST(DirtyRegion, UnionAreaCountsEveryPixelOnce)
+{
+    // Against a count of the pixels, for sets of every kind: apart, nested,
+    // crossing, sharing an edge.
+    uint32_t seed = 12345;
+    auto next = [&seed](int32_t below)
+    {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<int32_t>((seed >> 8) % static_cast<uint32_t>(below));
+    };
+    for (int round = 0; round < 300; ++round)
+    {
+        DirtyRegion region;
+        region.Reset(64, 48);
+        region.SetFullCoverageRatio(2.0f);
+        const int count = 1 + next(12);
+        for (int i = 0; i < count; ++i)
+        {
+            const int32_t left = next(60), top = next(44);
+            region.Add(left, top, left + 1 + next(24), top + 1 + next(20));
+        }
+        int64_t pixels = 0;
+        for (int32_t y = 0; y < 48; ++y)
+        {
+            for (int32_t x = 0; x < 64; ++x)
+            {
+                pixels += region.Contains(x, y) ? 1 : 0;
+            }
+        }
+        EXPECT_EQ(region.UnionArea(), pixels) << "round " << round;
+        EXPECT_GE(region.CoveredArea(), pixels) << "round " << round;
+    }
+}

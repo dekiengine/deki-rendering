@@ -107,6 +107,25 @@ public:
         return nullptr;
     }
 
+    /// Whether MovePixels can work: the display keeps the frame it shows and
+    /// puts the next one together somewhere else. The default is no.
+    virtual bool MovesPixels() const { return false; }
+
+    /// Before a frame's first strip: makes the next frame's pixels of `dest`
+    /// the shown frame's pixels of `dest` less (dx, dy), for a block that
+    /// only moved (a page sliding in). `dest` and the place it is read from
+    /// are inside the screen. The frame has begun: strips that follow are
+    /// sent with firstOfFrame false and may draw over the block, and
+    /// EndStrips shows it, with or without strips. False when it cannot
+    /// (nothing has begun): the block is then drawn as any other change.
+    virtual bool MovePixels(const Deki::Rect& dest, int32_t dx, int32_t dy)
+    {
+        (void)dest;
+        (void)dx;
+        (void)dy;
+        return false;
+    }
+
     /// Frames are drawn whole and sent with Present or PresentRegions, not
     /// PresentStrip. Called once rendering is set up, before a scene loads:
     /// a display that sends whole frames through buffers of its own makes them

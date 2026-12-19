@@ -79,6 +79,10 @@ struct RenderContext
     // FindChanges: whether the caller can shift its frame (it keeps the last
     // one whole), so a camera that moved by whole pixels need not redraw it.
     bool scrollable = false;
+    // FindChanges: whether the caller can move a block of the last frame's
+    // pixels (DekiRenderer::MovedBlock), so that an opaque picture that only
+    // moved, with what lies on it, need not be drawn again.
+    bool movable = false;
     // FindChanges, when it scrolls: how far the last frame's pixels move on
     // screen this frame (right and down positive). A pass that reports its own
     // changes sees it in AddChanges.
@@ -159,6 +163,19 @@ public:
     }
 
     virtual bool ScrolledBy([[maybe_unused]] int32_t& dx, [[maybe_unused]] int32_t& dy) const { return false; }
+
+    /// After FindChanges with ctx.movable: true when a block of the view only
+    /// moved by whole pixels (a page sliding in, a sheet coming up). This
+    /// frame's pixels of `dest` are then the last frame's pixels of `dest`
+    /// less (dx, dy), right and down positive, but for what `changed` holds
+    /// there, which is drawn after the move. `changed` leaves the rest of the
+    /// block out: a caller that does not move it adds `dest` to `changed`
+    /// instead, and all of it is drawn as usual. The default is no.
+    virtual bool MovedBlock([[maybe_unused]] Deki::Rect& dest, [[maybe_unused]] int32_t& dx,
+                            [[maybe_unused]] int32_t& dy) const
+    {
+        return false;
+    }
 };
 
 }  // namespace DekiRendering

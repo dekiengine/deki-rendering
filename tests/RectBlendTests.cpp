@@ -378,7 +378,7 @@ TEST_F(RectBlendTest, AColourThatChangesEveryFrameGetsNoCopy)
 }
 
 // A picture drawn scaled is blended from a copy of its scaled copy. That one
-// goes soon after it is last drawn, and its memory to another picture's: the
+// goes two minutes after it is last drawn, and its memory to another picture's: the
 // blender's copy must go with it, or the other picture shows this one.
 TEST_F(RectBlendTest, ACopyOfAScaledCopyGoesWithIt)
 {
@@ -400,7 +400,7 @@ TEST_F(RectBlendTest, ACopyOfAScaledCopyGoesWithIt)
     }
     ASSERT_GT(QuadBlit::ScaledCacheBytes(), 0u);
     ASSERT_GT(QuadBlit::BlendCopyBytes(), 0u);
-    for (int frame = 0; frame < 130; ++frame)
+    for (int frame = 0; frame < 7300; ++frame)
     {
         QuadBlit::NextFrame();
     }

@@ -22,6 +22,20 @@ alongside one that has them.
   drawn as before.
 
 ### Changed
+- **A page that slides is moved, not drawn again.** When a solid picture is
+  drawn as before but some whole pixels away (a sheet sliding over a page),
+  a display that can copy from the frame it shows moves those pixels, and
+  only the edge that comes into view is drawn.
+- **What is covered does not count as changed.** A change that a solid
+  picture drawn later hides whole is not drawn: switching a page off or on
+  under another costs nothing.
+- **A scrolling list no longer redraws the whole screen.** Changed areas
+  that overlap were counted twice towards "most of the screen changed".
+- **Smaller copies of pictures are kept two minutes** after they are last
+  drawn, and made several times faster on a board; a page come back to no
+  longer stalls while they are made again.
+- Filling a row with one colour and drawing turned pictures are faster on
+  32-bit processors.
 - **What a solid shape hides is not drawn.** A filled shape in a solid colour
   (a card, a panel, a button) now counts as covering what lies behind it, as
   opaque pictures already did, and is filled instead of read from its mask.

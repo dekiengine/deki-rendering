@@ -82,7 +82,7 @@ private:
     // The frame's changes, or null when they are unknown (the setting is off,
     // the camera keeps its last frame, the renderer cannot tell).
     const DirtyRegion* FindFrameChanges(Deki::Scene* scene, CameraComponent* camera, bool clearChanged,
-                                        bool scrollable = false);
+                                        bool scrollable = false, bool movable = false);
     // Moves the frame's pixels by (dx, dy), for a camera that only scrolled.
     void ScrollFrame(int32_t dx, int32_t dy);
     std::vector<Deki::Rect> m_ScrollKeep;  // a row's pinned columns, as ScrollFrame copies it

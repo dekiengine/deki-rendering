@@ -23,6 +23,7 @@ void DirtyRegion::Reset(int32_t width, int32_t height)
     m_Full = false;
     m_Rects.clear();  // keeps capacity, so no allocation once warmed up
     m_Area = 0;
+    m_UnionValid = false;
     UpdateFullAt();
 }
 
@@ -54,6 +55,7 @@ void DirtyRegion::SetFull()
     m_Full = true;
     m_Rects.clear();
     m_Area = 0;
+    m_UnionValid = false;
 }
 
 void DirtyRegion::Add(int32_t left, int32_t top, int32_t right, int32_t bottom)
@@ -156,6 +158,7 @@ void DirtyRegion::Align(int32_t granularity)
     m_Scratch.swap(m_Rects);
     m_Rects.clear();
     m_Area = 0;
+    m_UnionValid = false;
     for (const Deki::Rect& r : m_Scratch)
     {
         Add(r.left, r.top, r.right, r.bottom);
@@ -170,6 +173,70 @@ int64_t DirtyRegion::CoveredArea() const
         return static_cast<int64_t>(m_Width) * m_Height;
     }
     return m_Area;
+}
+
+int64_t DirtyRegion::UnionArea() const
+{
+    if (m_Full)
+    {
+        return static_cast<int64_t>(m_Width) * m_Height;
+    }
+    const size_t n = m_Rects.size();
+    if (n == 0)
+    {
+        return 0;
+    }
+    if (n == 1)
+    {
+        return AreaOf(m_Rects[0]);
+    }
+    // Band by band between the rows where a rectangle starts or ends: in a
+    // band the same rectangles lie side by side, and their columns are added
+    // up from left to right, what two share once. The rectangles are few
+    // (the merge threshold), so the lists live on the stack.
+    constexpr size_t kMost = 64;
+    if (n > kMost)
+    {
+        return m_Area;
+    }
+    int32_t edges[kMost * 2];
+    size_t edgeCount = 0;
+    for (const Deki::Rect& r : m_Rects)
+    {
+        edges[edgeCount++] = r.top;
+        edges[edgeCount++] = r.bottom;
+    }
+    std::sort(edges, edges + edgeCount);
+    // Left to right once, for every band.
+    uint8_t order[kMost];
+    for (size_t i = 0; i < n; ++i)
+    {
+        order[i] = static_cast<uint8_t>(i);
+    }
+    std::sort(order, order + n, [this](uint8_t a, uint8_t b) { return m_Rects[a].left < m_Rects[b].left; });
+    int64_t area = 0;
+    for (size_t e = 0; e + 1 < edgeCount; ++e)
+    {
+        const int32_t top = edges[e], bottom = edges[e + 1];
+        if (bottom <= top)
+        {
+            continue;
+        }
+        int64_t across = 0;
+        int32_t reached = INT32_MIN;
+        for (size_t i = 0; i < n; ++i)
+        {
+            const Deki::Rect& r = m_Rects[order[i]];
+            if (r.top > top || r.bottom < bottom || r.right <= reached)
+            {
+                continue;
+            }
+            across += r.right - std::max(r.left, reached);
+            reached = r.right;
+        }
+        area += across * (bottom - top);
+    }
+    return area;
 }
 
 bool DirtyRegion::Contains(int32_t x, int32_t y) const
@@ -255,6 +322,7 @@ void DirtyRegion::MergeWhile(int64_t maxGrowth, size_t above)
             break;
         }
         const size_t b = m_Partner[a];
+        m_UnionValid = false;
         Deki::Rect& ra = m_Rects[a];
         const Deki::Rect rb = m_Rects[b];
         m_Area -= AreaOf(ra) + AreaOf(rb);
@@ -299,10 +367,26 @@ void DirtyRegion::CollapseIfCovered()
     {
         return;
     }
-    if (m_Area >= m_FullAt)
+    if (m_Area < m_FullAt)
+    {
+        return;
+    }
+    // The sum counts twice what two rectangles share. Since they were last
+    // added up as they lie, what they cover has grown by no more than the
+    // sum has.
+    if (m_UnionValid && m_UnionKnown + (m_Area - m_AreaAtUnion) < m_FullAt)
+    {
+        return;
+    }
+    const int64_t covered = UnionArea();
+    if (covered >= m_FullAt)
     {
         SetFull();
+        return;
     }
+    m_UnionKnown = covered;
+    m_AreaAtUnion = m_Area;
+    m_UnionValid = true;
 }
 
 }  // namespace DekiRendering

@@ -615,13 +615,14 @@ bool DekiRenderSystem::RenderOnSink(Deki::Scene* scene, CameraComponent* camera)
 }
 
 const DirtyRegion* DekiRenderSystem::FindFrameChanges(Deki::Scene* scene, CameraComponent* camera, bool clearChanged,
-                                                      bool scrollable)
+                                                      bool scrollable, bool movable)
 {
     // A camera that does not clear draws each frame over the last, so what
     // did not change is drawn again on purpose.
     RenderContext whole{ camera, nullptr, m_ScreenWidth, m_ScreenHeight, m_ColorFormat };
     whole.contentFrame = m_ContentFrame;
     whole.scrollable = scrollable;
+    whole.movable = movable;
     if (!m_RedrawChanges || !camera->clearEveryFrame)
     {
         m_Owed.clear();
@@ -755,8 +756,14 @@ void DekiRenderSystem::ScrollFrame(int32_t dx, int32_t dy)
 
 bool DekiRenderSystem::MostOfScreen(const DirtyRegion& region) const
 {
-    return region.IsFull() ||
-           region.CoveredArea() * 100 > static_cast<int64_t>(m_ScreenWidth) * m_ScreenHeight * kRedrawWholeAbove;
+    if (region.IsFull())
+    {
+        return true;
+    }
+    // The sum of the rectangles first, which costs nothing and is never too
+    // little; over the line, what they cover with nothing counted twice.
+    const int64_t most = static_cast<int64_t>(m_ScreenWidth) * m_ScreenHeight * kRedrawWholeAbove;
+    return region.CoveredArea() * 100 > most && region.UnionArea() * 100 > most;
 }
 
 bool DekiRenderSystem::RenderChanges(Deki::Scene* scene, CameraComponent* camera)
@@ -966,10 +973,43 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     // Redrawing only what changed: strips with changes are drawn and sent
     // only across them, the others not at all; past most of the screen, every
     // strip whole. Not while the frame is also kept or captured whole.
-    const DirtyRegion* changes = (!keepWanted && !capture) ? FindFrameChanges(scene, camera, clearChanged) : nullptr;
+    const bool canMove = scan && scan->MovesPixels();
+    const DirtyRegion* changes =
+        (!keepWanted && !capture) ? FindFrameChanges(scene, camera, clearChanged, false, canMove) : nullptr;
     if (keepWanted || capture)
     {
         m_Owed.clear();
+    }
+    // A block that only moved (a page sliding in): the display moves its
+    // pixels from the frame it shows, and only what changed besides is drawn.
+    // When most of the screen changed anyway, or the display cannot, the
+    // block is drawn with the rest.
+    bool moved = false;
+    if (changes)
+    {
+        Deki::Rect dest;
+        int32_t moveX = 0, moveY = 0;
+        if (m_Renderer->MovedBlock(dest, moveX, moveY))
+        {
+            const uint64_t moveStart = RenderProfiler::IsEnabled() ? RenderProfiler::Now() : 0;
+            const bool most = MostOfScreen(*changes);
+            moved = canMove && !most && scan->MovePixels(dest, moveX, moveY);
+            if (RenderProfiler::IsEnabled())
+            {
+                RenderProfiler::Count(moved  ? "Blocks moved"
+                                      : most ? "Blocks drawn, not moved: most of the screen changed"
+                                             : "Blocks drawn, not moved: the display could not");
+            }
+            if (!moved)
+            {
+                m_Changed.Add(dest);
+                m_Changed.Align(kRedrawAlign);
+            }
+            else if (RenderProfiler::IsEnabled())
+            {
+                RenderProfiler::AddContent(RenderProfiler::kScroll, RenderProfiler::Now() - moveStart, "Move");
+            }
+        }
     }
     const bool partial = changes && !MostOfScreen(*changes);
 
@@ -980,8 +1020,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     {
         --m_TwoCoresWait;
     }
-    else if ((!partial || (m_TwoCoresForParts && PartWorthTwoCores(*changes, scan))) && !whole && !m_BandColumns &&
-             !m_TwoCoresOff && QuadBlit::GetParallelRows() &&
+    else if (!moved && (!partial || (m_TwoCoresForParts && PartWorthTwoCores(*changes, scan))) && !whole &&
+             !m_BandColumns && !m_TwoCoresOff && QuadBlit::GetParallelRows() &&
              DrawStripsOnTwoCores(scene, camera, scan, display, clear, partial ? changes : nullptr))
     {
         m_ForceFull = false;
@@ -997,7 +1037,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     const size_t pitch = static_cast<size_t>(m_ScreenWidth) * bpp;
     const int32_t across = m_BandColumns ? m_ScreenWidth : m_ScreenHeight;
     const int32_t strips = (across + m_BandRows - 1) / m_BandRows;
-    bool firstSent = true;  // no strip of this frame sent yet
+    // No strip of this frame sent yet; a move has begun the frame already.
+    bool firstSent = !moved;
     const DeferredClear stripClear{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
                                     &DekiRenderSystem::ClearColour };
     for (int32_t s = 0; s < strips; ++s)

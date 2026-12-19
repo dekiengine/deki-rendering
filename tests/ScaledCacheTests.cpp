@@ -4,6 +4,7 @@
 // QuadBlit.h says.
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -304,7 +305,7 @@ TEST_F(ScaledCache, ForgetDropsThatSourcesCopies)
     EXPECT_EQ(QuadBlit::ScaledCacheBytes(), 0u);
 }
 
-// A copy not drawn for a while is dropped; one still drawn is kept.
+// A copy not drawn for minutes is dropped; one still drawn is kept.
 TEST_F(ScaledCache, IdleCopiesAreDropped)
 {
     const std::vector<uint8_t> kept = MakePixels(true);
@@ -316,10 +317,120 @@ TEST_F(ScaledCache, IdleCopiesAreDropped)
         QuadBlit::NextFrame();
     }
     ASSERT_EQ(QuadBlit::ScaledCacheEntries(), 2u);
-    for (int f = 0; f < 200; ++f)
+    for (int f = 0; f < 7300; ++f)
     {
         Draw(SourceOf(kept, true, true), 4, 3, 18, 14, 255, 255, 255, 255);
         QuadBlit::NextFrame();
     }
     EXPECT_EQ(QuadBlit::ScaledCacheEntries(), 1u);
+}
+
+// A page left for a few seconds and come back to: its pictures' copies are
+// still there, not made again.
+TEST_F(ScaledCache, ACopyOutlivesAShortAbsence)
+{
+    const std::vector<uint8_t> pixels = MakePixels(true);
+    for (int f = 0; f < 2; ++f)
+    {
+        Draw(SourceOf(pixels, true, true), 4, 3, 18, 14, 255, 255, 255, 255);
+        QuadBlit::NextFrame();
+    }
+    const size_t copied = QuadBlit::ScaledCacheBytes();
+    ASSERT_GT(copied, 0u) << "no copy made";
+    for (int f = 0; f < 600; ++f)
+    {
+        QuadBlit::NextFrame();
+    }
+    EXPECT_EQ(QuadBlit::ScaledCacheEntries(), 1u);
+    EXPECT_EQ(QuadBlit::ScaledCacheBytes(), copied);
+}
+
+// A size drawn once, a step of an animation, has no copy and is forgotten
+// after a couple of seconds.
+TEST_F(ScaledCache, ASizeWithNoCopyIsSoonForgotten)
+{
+    const std::vector<uint8_t> pixels = MakePixels(true);
+    Draw(SourceOf(pixels, true, true), 4, 3, 18, 14, 255, 255, 255, 255);
+    QuadBlit::NextFrame();
+    ASSERT_EQ(QuadBlit::ScaledCacheEntries(), 1u);
+    ASSERT_EQ(QuadBlit::ScaledCacheBytes(), 0u);
+    for (int f = 0; f < 200; ++f)
+    {
+        QuadBlit::NextFrame();
+    }
+    EXPECT_EQ(QuadBlit::ScaledCacheEntries(), 0u);
+}
+
+// A filtered picture drawn smaller is averaged into its copy: each pixel the
+// mean of the source pixels under it, by the part of each it covers. Checked
+// against that sum made the long way, for a copy a little smaller (sums that
+// fit 32 bits) and one much smaller (sums that do not), with the brightest
+// pixels and full alpha, where the sums are largest.
+TEST_F(ScaledCache, AShrunkFilteredPictureIsTheMeanOfItsPixels)
+{
+    constexpr int kW = 40, kH = 30;
+    for (bool withAlpha : { false, true })
+    {
+        const int bpp = withAlpha ? 3 : 2;
+        std::vector<uint8_t> pixels(static_cast<size_t>(kW) * kH * bpp);
+        for (int y = 0; y < kH; ++y)
+        {
+            for (int x = 0; x < kW; ++x)
+            {
+                uint8_t* p = &pixels[(static_cast<size_t>(y) * kW + x) * bpp];
+                const bool bright = (x / 3 + y / 2) % 3 != 0;
+                DekiPixel::Store565(p, bright ? 0xFFFFu : static_cast<uint16_t>(0x2C51u * (x + 1) + 0x1717u * (y + 2)));
+                if (withAlpha)
+                {
+                    p[2] = 255;
+                }
+            }
+        }
+        const int sizes[][2] = { { 39, 29 }, { 27, 20 }, { 20, 15 }, { 21, 16 }, { 11, 9 }, { 7, 4 }, { 40, 30 } };
+        for (const auto& size : sizes)
+        {
+            const int w = size[0], h = size[1];
+            QuadBlit::ClearScaledCache();
+            QuadBlit::Source s = QuadBlit::MakeSource(
+                pixels.data(), kW, kH, withAlpha ? QuadBlit::PixelLayout::RGB565A8() : QuadBlit::PixelLayout::RGB565());
+            s.cacheScaled = true;
+            s.filter = Deki::TextureFilter::Bilinear;
+            Draw(s, 2, 1, w, h, 255, 255, 255, 255);
+            QuadBlit::NextFrame();
+            const std::vector<uint8_t> got = Draw(s, 2, 1, w, h, 255, 255, 255, 255);
+            if (w < kW)
+            {
+                ASSERT_GT(QuadBlit::ScaledCacheBytes(), 0u) << "no copy made at " << w << "x" << h;
+            }
+            const uint64_t xSize = (static_cast<uint64_t>(kW) << 8) / w, ySize = (static_cast<uint64_t>(kH) << 8) / h;
+            int wrong = 0;
+            for (int y = 0; y < h && w < kW; ++y)
+            {
+                const uint64_t top = static_cast<uint64_t>(y) * (kH << 8) / h, bottom = top + ySize;
+                for (int x = 0; x < w; ++x)
+                {
+                    const uint64_t left = static_cast<uint64_t>(x) * (kW << 8) / w, right = left + xSize;
+                    uint64_t r = 0, g = 0, b = 0, a = 0;
+                    for (uint64_t sy = top >> 8; (sy << 8) < bottom; ++sy)
+                    {
+                        const uint64_t tall = std::min(bottom, (sy + 1) << 8) - std::max(top, sy << 8);
+                        for (uint64_t sx = left >> 8; (sx << 8) < right; ++sx)
+                        {
+                            const uint64_t wide = std::min(right, (sx + 1) << 8) - std::max(left, sx << 8);
+                            const uint64_t weight = wide * tall * 255u;
+                            const uint16_t colour = DekiPixel::Load565(&pixels[(sy * kW + sx) * bpp]);
+                            r += weight * (colour >> 11);
+                            g += weight * ((colour >> 5) & 0x3F);
+                            b += weight * (colour & 0x1F);
+                            a += weight;
+                        }
+                    }
+                    const uint16_t want =
+                        static_cast<uint16_t>((((r + a / 2) / a) << 11) | (((g + a / 2) / a) << 5) | ((b + a / 2) / a));
+                    wrong += DekiPixel::Load565(&got[(static_cast<size_t>(1 + y) * kDstW + 2 + x) * 2]) != want ? 1 : 0;
+                }
+            }
+            EXPECT_EQ(wrong, 0) << "alpha " << withAlpha << " at " << w << "x" << h;
+        }
+    }
 }

@@ -82,6 +82,7 @@ public:
     bool FindChanges(Deki::Scene* scene, const RenderContext& ctx, DirtyRegion& changed) override;
     ~Standard2DRenderer() override;
     bool ScrolledBy(int32_t& dx, int32_t& dy) const override;
+    bool MovedBlock(Deki::Rect& dest, int32_t& dx, int32_t& dy) const override;
     const std::vector<Deki::Rect>& ScrollPins() const override { return m_PinRects; }
 
     /// Adds a custom render pass. Not owned: the caller manages its lifetime.
@@ -365,6 +366,12 @@ private:
         // Where in that frame's walk it drew pixels (kNoOrder: none), for the
         // order check in NoteDraw.
         uint32_t drawIndex = kNoOrder;
+        // For a block that only moved (MovedPart): the signature without
+        // its place (0: not known), the whole pixel it was drawn at, and
+        // whether it was drawn into the frame itself.
+        uint64_t content = 0;
+        int32_t screenX = 0, screenY = 0;
+        bool inFrame = false;
     };
     static constexpr uint32_t kNoOrder = 0xFFFFFFFFu;
     // The order check: the highest last-frame drawIndex of the renderers this
@@ -481,6 +488,60 @@ private:
         uint32_t drawIndex = 0;
     };
     std::vector<Occluder> m_Occluders;
+    // The last FindChanges' occluders, as that frame was drawn (none when
+    // they did not hold for it: a light, a pass).
+    std::vector<Occluder> m_LastOccluders;
+    // What FindChanges' walk found changed, added to the region once every
+    // occluder of the frame is known: what a later opaque draw covers does
+    // not show, so nothing changed there. `old`: where it was drawn last
+    // frame, with its place in that frame's order, covered then by that
+    // frame's occluders.
+    struct NotedChange
+    {
+        Deki::Rect rect;
+        uint32_t drawIndex = 0;
+        bool old = false;
+    };
+    std::vector<NotedChange> m_Noted;
+    void Note(const Deki::Rect& rect, uint32_t drawIndex, bool old);
+    // Adds them to m_Changes; with `hide`, less what occluders cover.
+    void AddNoted(bool hide);
+    // A block that only moved (RenderContext::movable): an opaque picture
+    // drawn 1:1 (the carrier), the same as last frame but for its place, a
+    // whole number of pixels away. Where it covered the view both times
+    // (`dest`, as it lies now), this frame's pixels are the last one's
+    // moved by (dx, dy): its own, and those of whatever is drawn over it
+    // and moved the same way. What is drawn over it and did not (it stayed,
+    // changed, came or went) is drawn again, where it is and where the move
+    // puts its old pixels.
+    struct MovedPart
+    {
+        bool on = false;
+        int32_t dx = 0, dy = 0;
+        Deki::Rect dest{};
+        // the carrier's place in the draw order, now and last frame
+        uint32_t drawIndex = 0;
+        uint32_t oldDrawIndex = 0;
+    };
+    MovedPart m_Move;
+    // This FindChanges may find one, and the fewest pixels worth moving.
+    bool m_MoveAsked = false;
+    int64_t m_MoveAtLeast = 0;
+    // Draws met before the carrier that drew last frame and draw nothing
+    // now: the order check passes them over, and one that lay over the
+    // carrier then left pixels the move takes along.
+    std::vector<NotedChange> m_GoneBeforeMove;
+    std::vector<Deki::Rect> m_MovePieces;
+    // Where a draw is, for MovedPart: its signature without its place, the
+    // whole pixel it is drawn at, its opaque rect when it could carry a
+    // block (empty: it could not), and whether it is drawn into the frame.
+    struct Placed
+    {
+        uint64_t content = 0;
+        int32_t x = 0, y = 0;
+        Deki::Rect cover{};
+        bool inFrame = false;
+    };
     // Whether one of them covers all that ctx draws.
     bool PartIsCovered(const RenderContext& ctx) const;
     // those in the part being drawn, cut to it
@@ -531,9 +592,12 @@ private:
     // Compares one renderer's draw with its record and keeps this one.
     // screenSignature and pin: see DrawRecord and m_Pins (0 and empty when
     // not scrolling).
+    // placed: where it is drawn, for a block that only moved; null for a
+    // draw found still, which is where its record has it.
     void NoteDraw(const RendererComponent* renderer, uint64_t signature, const Deki::Rect& area,
                   const Deki::Rect& reach = Deki::Rect{}, uint64_t screenSignature = 0,
-                  const Deki::Rect& pin = Deki::Rect{}, uint32_t drawIndex = 0, DrawRecord* record = nullptr);
+                  const Deki::Rect& pin = Deki::Rect{}, uint32_t drawIndex = 0, DrawRecord* record = nullptr,
+                  const Placed* placed = nullptr);
     void ForgetRecords();
     // Measuring a renderer found the same as last time (its draw key, its
     // content's scale and turn) at the same place on screen, under the same
