@@ -40,9 +40,6 @@ alongside one that has them.
   (a card, a panel, a button) now counts as covering what lies behind it, as
   opaque pictures already did, and is filled instead of read from its mask.
   A part of the screen wholly under one is not cleared first either.
-- Examples and hints show the device at `192.168.1.50`, a typical home
-  network address, in place of one from the developer's own network.
-
 ### Fixed
 - **A picture drawn smaller stays rough no more.** A filtered picture over
   64 x 64 is sampled the first frame it has a size and drawn from its
@@ -52,6 +49,12 @@ alongside one that has them.
 - **An icon could show another icon's picture on the ESP32-P4.** The copy
   the chip's blender reads outlived the scaled picture it was made from, and
   was drawn for the next one that got the same memory.
+
+## 0.60.1
+
+### Changed
+- Examples and hints show the device at `192.168.1.50`, a typical home
+  network address, in place of one from the developer's own network.
 
 ## 0.60.0
 
@@ -93,7 +96,7 @@ alongside one that has them.
   A picture in a colour, with an alpha of its own or kept as runs goes from
   a copy the blender can read, made over the frames after the fade starts
   (never on its first frame, and only so many pixels a frame). A copy is
-  kept half an hour after its last use, so what faded once fades again
+  kept two minutes after its last use, so what faded once fades again
   without being made again, and dropped when the picture goes or to stay
   within the memory given at registration (the oldest first; up to 384
   pictures). A picture with an alpha of its own goes to the blender at
