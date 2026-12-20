@@ -317,7 +317,7 @@ TEST_F(ScaledCache, IdleCopiesAreDropped)
         QuadBlit::NextFrame();
     }
     ASSERT_EQ(QuadBlit::ScaledCacheEntries(), 2u);
-    for (int f = 0; f < 7300; ++f)
+    for (int f = 0; f < 108100; ++f)
     {
         Draw(SourceOf(kept, true, true), 4, 3, 18, 14, 255, 255, 255, 255);
         QuadBlit::NextFrame();

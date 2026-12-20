@@ -2550,11 +2550,11 @@ struct ScaledCopy
 size_t s_ScaledBudget = 256 * 1024;
 size_t s_ScaledMaxEntries = 64;
 // A size with no copy yet, one step of an animation, goes after two seconds
-// (at 60 frames a second). A copy is kept two minutes, within the budget,
+// (at 60 frames a second). A copy is kept half an hour, within the budget,
 // which drops the oldest first: a page left and come back to shows its
 // pictures from their copies, where making them again held its first frames.
 constexpr uint32_t kScaledIdleFrames = 120;
-constexpr uint32_t kScaledKeepFrames = 7200;
+constexpr uint32_t kScaledKeepFrames = 108000;
 
 std::vector<ScaledCopy> s_Scaled;
 uint32_t s_ScaledFrame = 1;
@@ -2913,12 +2913,12 @@ struct BlendCopy
     int32_t RowBytes() const { return alpha ? w * 4 : ((w + 1) & ~1) * 2; }
 };
 
-// A copy is kept two minutes after its last use (at 60 frames a second),
+// A copy is kept half an hour after its last use (at 60 frames a second),
 // within the budget, which drops the oldest first: what faded once fades
 // again (a lamp switched off after it was switched on), and its first
 // frames then cost nothing more. An entry that never got a copy, a colour
 // seen in passing, goes after four seconds.
-constexpr uint32_t kBlendCopyKeepFrames = 7200;
+constexpr uint32_t kBlendCopyKeepFrames = 108000;
 constexpr uint32_t kBlendCopyIdleFrames = 240;
 // As many as a scene of small faded pictures has (a room's furniture, each
 // piece with a lit picture of its own).

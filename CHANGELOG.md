@@ -31,7 +31,7 @@ alongside one that has them.
   under another costs nothing.
 - **A scrolling list no longer redraws the whole screen.** Changed areas
   that overlap were counted twice towards "most of the screen changed".
-- **Smaller copies of pictures are kept two minutes** after they are last
+- **Smaller copies of pictures are kept half an hour** after they are last
   drawn, and made several times faster on a board; a page come back to no
   longer stalls while they are made again.
 - Filling a row with one colour and drawing turned pictures are faster on
@@ -88,7 +88,7 @@ alongside one that has them.
   A picture in a colour, with an alpha of its own or kept as runs goes from
   a copy the blender can read, made over the frames after the fade starts
   (never on its first frame, and only so many pixels a frame). A copy is
-  kept two minutes after its last use, so what faded once fades again
+  kept half an hour after its last use, so what faded once fades again
   without being made again, and dropped when the picture goes or to stay
   within the memory given at registration (the oldest first; up to 384
   pictures). A picture with an alpha of its own goes to the blender at
