@@ -457,6 +457,8 @@ private:
     DirtyRegion* m_Changes = nullptr;  // FindChanges' region while it walks
     uint32_t m_DrawIndex = 0;          // renderers met so far in the walk
     uint32_t m_AlwaysChanged = 0;      // makes signatures no other frame repeats
+    // QuadBlit::SmoothCopyWaited, asked once a FindChanges
+    bool m_SmoothWaited = false;
     // Scrolling (RenderContext::scrollable): how far this frame moves the
     // last one's pixels, and how far they have moved in all since the records
     // were made. Signatures measure positions from there, so an object that

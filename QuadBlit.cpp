@@ -2799,6 +2799,11 @@ bool MakeCopy(ScaledCopy& e, const Source& s)
     return true;
 }
 
+// The frame in which a picture was last drawn sampled while its smooth copy
+// waits for its second frame (SmoothCopyWaited).
+uint32_t s_SmoothWaitedAt = 0;
+bool s_SmoothWaitedOnce = false;
+
 // A smooth copy of a picture up to this many pixels is made the first time it
 // is drawn: an icon would show broken for a frame, and is quickly averaged.
 constexpr int32_t kAveragedAtOnce = 64 * 64;
@@ -2854,6 +2859,11 @@ bool ScaledCopyFor(const Source& s, int32_t w, int32_t h, Source& out)
         s_Scaled.push_back(e);
         if (!atOnce)
         {
+            if (smooth)
+            {
+                s_SmoothWaitedAt = s_ScaledFrame;
+                s_SmoothWaitedOnce = true;
+            }
             return false;
         }
         found = &s_Scaled.back();
@@ -3425,6 +3435,24 @@ void SetScaledCacheLimits(size_t bytes, size_t entries)
 size_t ScaledCacheBytes()
 {
     return s_ScaledBytes;
+}
+
+bool SmoothCopyWaited()
+{
+    return s_SmoothWaitedOnce && s_SmoothWaitedAt + 1 == s_ScaledFrame;
+}
+
+bool SmoothCopyWaits(const uint8_t* pixels)
+{
+    for (const ScaledCopy& e : s_Scaled)
+    {
+        // Seen in the last frame for the first time, and not made since
+        if (e.src == pixels && e.smooth && !e.pixels && e.firstSeen + 1 == s_ScaledFrame)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 size_t ScaledCacheEntries()

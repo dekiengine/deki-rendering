@@ -300,6 +300,14 @@ void SetScaledCacheLimits(size_t bytes, size_t entries);
 /// their second frame).
 size_t ScaledCacheBytes();
 size_t ScaledCacheEntries();
+/// A picture drawn smaller and smoothed (a filter other than Point) is drawn
+/// by sampling the first frame it has a size, and from its averaged copy
+/// after: thin lines differ. Where only what changed is drawn again, nothing
+/// draws it a second time, so the renderer asks. SmoothCopyWaited: whether
+/// any picture was drawn so in the frame before this one. SmoothCopyWaits:
+/// whether these pixels were, and their copy is still to be made.
+bool SmoothCopyWaited();
+bool SmoothCopyWaits(const uint8_t* pixels);
 
 /// Describes a source buffer of the given layout. `ownsPixels` hands the
 /// buffer to the renderer, which frees it through Deki::Memory after the blit.

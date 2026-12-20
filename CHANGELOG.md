@@ -44,6 +44,11 @@ alongside one that has them.
   network address, in place of one from the developer's own network.
 
 ### Fixed
+- **A picture drawn smaller stays rough no more.** A filtered picture over
+  64 x 64 is sampled the first frame it has a size and drawn from its
+  averaged copy after; where only what changed is redrawn, nothing drew it a
+  second time while it sat still, so thin lines stayed uneven. It is now
+  drawn once more, a frame later.
 - **An icon could show another icon's picture on the ESP32-P4.** The copy
   the chip's blender reads outlived the scaled picture it was made from, and
   was drawn for the next one that got the same memory.

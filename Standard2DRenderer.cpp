@@ -365,7 +365,12 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
         // The clip it is measured under, for MeasureStill.
         const bool clipOnAtStart = measuring && QuadBlit::IsClipEnabled();
         const QuadBlit::ClipRect clipAtStart = measuring ? QuadBlit::GetCurrentClipRect() : QuadBlit::ClipRect{};
-        if (measuring && kept && geo && MeasureStill(*kept, *record, g, renderer, clipOnAtStart, clipAtStart))
+        // A picture drawn sampled last frame, whose smooth copy is made when
+        // it is drawn again: measured whole, and found changed below
+        const bool smoothOwed = measuring && m_SmoothWaited && kept && kept->contentKnown && record->reuseSlot != 0 &&
+                                QuadBlit::SmoothCopyWaits(m_ReuseContent[record->reuseSlot - 1].source.pixels);
+        if (measuring && kept && geo && !smoothOwed &&
+            MeasureStill(*kept, *record, g, renderer, clipOnAtStart, clipAtStart))
         {
             return;
         }
@@ -806,6 +811,11 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                         e->relRight = g.areaRight - intScreenX;
                         e->relBottom = g.areaBottom - intScreenY;
                     }
+                }
+                // Drawn sampled last frame, and smooth from now on: other pixels
+                if (m_SmoothWaited && QuadBlit::SmoothCopyWaits(source.pixels))
+                {
+                    sig.Add(++m_AlwaysChanged);
                 }
                 // Not its place in the draw order: one object switched on or off
                 // moves every object after it one place. NoteDraw checks the
@@ -1412,6 +1422,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
 
     // Another camera, view or scene moves everything: nothing compares.
     changed.Reset(viewWidth, viewHeight);
+    m_SmoothWaited = QuadBlit::SmoothCopyWaited();
     const uint32_t sceneSerial = Deki::Engine::GetInstance().GetSceneSystem().GetRootSceneSerial();
     const FrameCamera& cam = frameCtx.cam;
     const FrameCamera& was = m_RecordCam;
