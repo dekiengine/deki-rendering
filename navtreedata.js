@@ -36,13 +36,12 @@ var NAVTREE =
       [ "Rendering settings", "index.html#s-rendering-settings", null ]
     ] ],
     [ "Changelog", "index.html#changelog", [
-      [ "0.60.1", "index.html#autotoc_md0", null ],
-      [ "Changed", "index.html#autotoc_md1", null ],
-      [ "0.60.0", "index.html#autotoc_md2", null ],
-      [ "Added", "index.html#autotoc_md3", null ],
-      [ "Changed", "index.html#autotoc_md4", null ],
-      [ "Changed", "index.html#autotoc_md5", null ],
-      [ "Fixed", "index.html#autotoc_md6", null ]
+      [ "0.70.0", "index.html#autotoc_md0", null ],
+      [ "Added", "index.html#autotoc_md1", null ],
+      [ "Changed", "index.html#autotoc_md2", null ],
+      [ "Fixed", "index.html#autotoc_md3", null ],
+      [ "0.60.1", "index.html#autotoc_md4", null ],
+      [ "Changed", "index.html#autotoc_md5", null ]
     ] ]
   ] ]
 ];

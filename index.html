@@ -83,7 +83,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.60.1</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.70.0</span>
    </div>
    <div id="projectbrief">Deki package reference</div>
   </td>
@@ -141,7 +141,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>Core rendering system with camera and renderer components</p>
-<p>Repository: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · Latest release: 0.60.1 · Needs engine 0.50.0+</p>
+<p>Repository: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · Latest release: 0.70.0 · Needs engine 0.50.0+</p>
 <p>Install with <span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span>, or from the Package Manager. The engine's own components and C++ API are in the <a href="https://dekiengine.github.io/docs/">Deki docs</a>.</p>
 <p>Shown in the editor as <b>Rendering</b>.</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -268,56 +268,39 @@ Rendering settings</h2>
 <h1 class="doxsection"><a class="anchor" id="changelog"></a>
 Changelog</h1>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.60.1</h2>
+0.70.0</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Added</h2>
+<ul>
+<li><b>A camera can keep a layout whole on a narrower screen</b> (<em>Ortho Least Width</em>): where the width would be cut off at the sides, it is all shown smaller instead. One layout made for 1024x600 then fits 800x480, 480x320 and 320x240. Off (0) by default, so nothing changes by itself.</li>
+<li><b>Pictures with a filter stay smooth when drawn smaller, on a board too.</b> An image set to <em>Bilinear</em> or <em>Trilinear</em> is averaged down to the size it is drawn at, so an icon's thin lines no longer come out broken. It is done once for each size and kept. Images set to <em>Point</em> (pixel art, the default) are drawn as before.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+Changed</h2>
+<ul>
+<li><b>A page that slides is moved, not drawn again.</b> When a solid picture is drawn as before but some whole pixels away (a sheet sliding over a page), a display that can copy from the frame it shows moves those pixels, and only the edge that comes into view is drawn.</li>
+<li><b>What is covered does not count as changed.</b> A change that a solid picture drawn later hides whole is not drawn: switching a page off or on under another costs nothing.</li>
+<li><b>A scrolling list no longer redraws the whole screen.</b> Changed areas that overlap were counted twice towards "most of the screen changed".</li>
+<li><b>Smaller copies of pictures are kept half an hour</b> after they are last drawn, and made several times faster on a board; a page come back to no longer stalls while they are made again.</li>
+<li>Filling a row with one colour and drawing turned pictures are faster on 32-bit processors.</li>
+<li><b>What a solid shape hides is not drawn.</b> A filled shape in a solid colour (a card, a panel, a button) now counts as covering what lies behind it, as opaque pictures already did, and is filled instead of read from its mask. A part of the screen wholly under one is not cleared first either. </li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+Fixed</h2>
+<ul>
+<li><b>A picture drawn smaller stays rough no more.</b> A filtered picture over 64 x 64 is sampled the first frame it has a size and drawn from its averaged copy after; where only what changed is redrawn, nothing drew it a second time while it sat still, so thin lines stayed uneven. It is now drawn once more, a frame later.</li>
+<li><b>An icon could show another icon's picture on the ESP32-P4.</b> The copy the chip's blender reads outlived the scaled picture it was made from, and was drawn for the next one that got the same memory.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
+0.60.1</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
 Changed</h2>
 <ul>
 <li>Examples and hints show the device at <span class="tt">192.168.1.50</span>, a typical home network address, in place of one from the developer's own network.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
-0.60.0</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
-Added</h2>
-<ul>
-<li><b>The editor's Scene View draws only the edges a pan uncovers.</b> The package gives the editor a way to draw parts of a picture exactly as the whole picture draws them, the same way a board redraws what changed. Nothing changes on a device.</li>
-<li><b>A display's strip buffers are taken when the strip height is chosen</b> (<span class="tt">IScanOrderedDisplay::ReserveStripBuffers</span>), before the game starts. Taken at the first frame, they could find no internal memory left once WiFi had started (it takes about 95 KB), and nothing was drawn.</li>
-<li><b>Pixel Snap is on the camera, and no longer on each object.</b> One switch for everything the camera draws: on (the default) rounds to whole pixels, off leaves sprites, particles and tilemaps where they are between pixels. Pixel Perfect still snaps everything. The <em>Pixel Snap</em> of each sprite, text, shape, gradient, mesh, particle emitter and tilemap is removed, and a scene that had it off on some objects now follows its camera: turn the camera's off to keep them moving smoothly.</li>
-<li><b>A picture is drawn between pixels with the camera's <em>Pixel Snap</em> off.</b> Its position's part of a pixel is no longer dropped, so something that moves across the screen moves smoothly instead of stepping a pixel at a time. Turned or not; one not turned needs a filter other than Point, and is drawn by the slower filtered blit while it is between pixels. One that lies on a whole pixel (within 1/64) is drawn as before, by the fast blits.</li>
-<li><b>A filtered picture is smoothed whatever it is and whatever it is drawn on.</b> Turned (or between pixels), only an RGB565 picture on an RGB565 target was; one with a key colour, flips, a stretch or ordered dither, and every other picture or target format, was read by its nearest pixel. Now all are. A key colour's pixels count as clear, so none of the key shows along the edge.</li>
-<li><b>The filtered turned blit is about a fifth faster</b> inside a picture, where the four pixels it mixes are all opaque or all clear.</li>
-<li><b>A platform's hardware can draw the fades.</b> <span class="tt">QuadBlit::RegisterRectBlend</span> takes a function that blends a rectangle of a picture over the target at one alpha (<span class="tt">QuadBlit::RectBlend</span>); a picture drawn partly see-through at its own size is handed to it, and the CPU draws whatever it does not take, exactly as before. A plain RGB565 picture goes from its own pixels. A picture in a colour, with an alpha of its own or kept as runs goes from a copy the blender can read, made over the frames after the fade starts (never on its first frame, and only so many pixels a frame). A copy is kept two minutes after its last use, so what faded once fades again without being made again, and dropped when the picture goes or to stay within the memory given at registration (the oldest first; up to 384 pictures). A picture with an alpha of its own goes to the blender at full strength too, not only while it fades. <span class="tt">BlendCopyBytes</span> and <span class="tt">BlendCopyEntries</span> say how much is kept. The Render Profiler shows these as "Picture drawn
-  partly see-through by the chip's hardware", and counts the blends left to the CPU with the reason, the copies kept (pictures and KB) and those dropped to make room.</li>
-<li><b>The Render Profiler measures only the slow frames.</b> <span class="tt">Only slow frames</span> with a length in milliseconds counts the frames that took at least that long and nothing else: what a fade or a scroll costs in a game that is otherwise smooth, which an average over every frame hides. In code, <span class="tt">RenderProfiler::OnlyFramesSlowerThan</span>.</li>
-<li><b>The Render Profiler's window in four tabs.</b> How long the frames took (average, a second, the slowest) in a sentence, then Objects, Drawing (each kind of drawing in plain words, its time and what it costs a pixel), Slowest Frames (the five slowest and the three objects that cost the most in each, with a button to measure only frames like them) and Counters. <span class="tt">RenderProfiler::TakeFrameTimes</span> and <span class="tt">TakeSlowFrames</span> give the same to code.</li>
-<li><b>Counters.</b> <span class="tt">RenderProfiler::Count("a name", amount)</span> counts how often something happens while the profiler is on; the window and a board's report show each a frame and in all. Nothing is counted while it is off.</li>
-<li><b>The frame's hand-over is a stage of its own</b>, "Finish frame" (<span class="tt">RenderProfiler::kFinish</span>): a display given a frame in strips copies in what no strip brought and may wait for its panel.</li>
-<li><b>The blitter's paths tell a fade from a tint.</b> <span class="tt">TintRowsFaded</span>, <span class="tt">RunRowsTinted</span>, <span class="tt">RunRowsFaded</span> and <span class="tt">SmoothRotatedRows</span> are counted apart from <span class="tt">TintRows</span>, <span class="tt">RunRows</span> and <span class="tt">RotatedRows</span>.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-Changed</h2>
-<ul>
-<li><b>A renderer that did not move is not measured again.</b> Finding what changed keeps what it found for each renderer: one at the same place, under the same clip, with the same content is taken as found, and its area, cover and signature are not worked out again. Most of a frame's renderers are. A profiled frame is measured the same way, so its times are the game's own.</li>
-<li><b>A fade blends through tables.</b> A picture drawn at an alpha tint blends its opaque pixels through tables made for that tint and alpha (kept for the last six) once four thousand pixels have been blended with it: the same pixels as before, about a fifth faster on an ESP32-P4.</li>
-<li><b>A group with nothing to draw in a strip is passed over whole.</b> The plan's area of an object now takes in its children's, so a strip (or a part of the frame redrawn) skips the group instead of setting it up and asking each child: 2 ms a frame less in a scene of 150 objects redrawn in twenty parts on an ESP32-P4.</li>
-<li><b>Long opaque runs are copied a word at a time whatever address they are at.</b> A run's pixels start where its counts end, three times in four not a whole word from the row they are copied to, and the C library then copies a byte at a time.</li>
-<li><b>The Frame Debugger takes a board's frames over its serial port.</b> A development build on a board with no network (an ESP32) answers the editor on its serial console, so the Frame Debugger window (a port such as <span class="tt">COM7</span> for the device) and <span class="tt">device_frame</span> (<span class="tt">port</span>) take its frames apart, with each step's CPU time as the board measured it. A frame drawn in strips is drawn whole for it, then strips go on. The board sends each step as it draws it (<span class="tt">FrameDebug::StreamTo</span>), its pixels compressed without loss (<span class="tt">EncodePixels</span>), so it never holds the frame: a 1024x600 frame of 175 steps came in 25 s at 921600 baud.</li>
-<li>Code moved off C idioms, with no change in behaviour: <span class="tt">[[maybe_unused]]</span> in place of <span class="tt">(void)x</span>, <span class="tt">()</span> in place of <span class="tt">(void)</span> in parameter lists, no hand-written <span class="tt">!=</span> where C++20 makes it from <span class="tt">==</span>, <span class="tt">std::unique_ptr</span> in place of <span class="tt">delete</span> on each error path, <span class="tt">std::array</span> in place of a C array of pairs.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-Changed</h2>
-<ul>
-<li>A frame taken apart compares each step in the frame's own format and turns only what changed into RGBA, rather than the whole picture at every step.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md6"></a>
-Fixed</h2>
-<ul>
-<li><b>Blend tables go to PSRAM once internal RAM is full.</b> Each one internal RAM had no room for was refused and logged, about 40 ms over the serial port, every time a new tint faded: on the CrowPanel with WiFi on, twenty stalls in two minutes. Internal RAM is asked once.</li>
-<li>Tests: fades with internal RAM full, their tables in PSRAM and internal RAM asked once (<span class="tt">BlendTablesMemoryTests.cpp</span>).</li>
-<li><b>Development builds compile for 2D-only boards.</b> The device tweaks' <span class="tt">move</span>, <span class="tt">turn</span> and <span class="tt">where</span> used the third axis, which a 2D board's objects lack. They now exist only in 3D builds.</li>
-</ul>
 <p>Earlier releases: <a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a>.</p>
 <hr  />
-<p>Generated from the package's reflection data (engine 0.60.1). Property names are the keys used in scene files. Renames keep an alias (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">compatibility</a>). </p>
+<p>Generated from the package's reflection data (engine 0.70.0). Property names are the keys used in scene files. Renames keep an alias (<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">compatibility</a>). </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
