@@ -8,7 +8,7 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
-## Unreleased
+## 0.70.0
 
 ### Added
 - **A camera can keep a layout whole on a narrower screen**
