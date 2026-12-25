@@ -974,6 +974,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     // only across them, the others not at all; past most of the screen, every
     // strip whole. Not while the frame is also kept or captured whole.
     const bool canMove = scan && scan->MovesPixels();
+    // What is on screen is the frame the changes are told from.
+    const bool shownHolds = !m_ForceFull && !clearChanged;
     const DirtyRegion* changes =
         (!keepWanted && !capture) ? FindFrameChanges(scene, camera, clearChanged, false, canMove) : nullptr;
     if (keepWanted || capture)
@@ -1016,6 +1018,10 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
         }
     }
     const bool partial = changes && !MostOfScreen(*changes);
+    // Something new over a frame that is otherwise as it was (a popup): each
+    // strip starts from the pixels shown, and only what is new is drawn.
+    const std::vector<Deki::Rect>* notOverLast = nullptr;
+    const bool addsOnly = changes && !moved && canMove && shownHolds && m_Renderer->OnlyAdds(notOverLast);
 
     // Where the platform has a core to spare: the frame recorded once and each
     // strip drawn on both cores; redrawn in part, only the rows that changed,
@@ -1054,8 +1060,14 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
         // The parts of the strip to draw and send: all of it, or what changed
         // (StripParts).
         StripParts(partial ? changes : nullptr, strip, scan, m_StripParts);
+        if (addsOnly && !m_BandColumns && scan->SendsPartOfAStrip())
+        {
+            CutOutChanged(*notOverLast, m_StripParts);
+        }
         for (const Deki::Rect& part : m_StripParts)
         {
+            // Drawn across part of the strip only.
+            const bool cut = partial || part.Width() < strip.Width();
             const int32_t sw = strip.Width();
             const int32_t sh = strip.Height();
             const size_t stripPitch = static_cast<size_t>(sw) * bpp;
@@ -1081,7 +1093,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             ctx.viewLeft = strip.left;
             ctx.viewWidth = m_ScreenWidth;
             ctx.contentFrame = m_ContentFrame;
-            if (partial)
+            if (cut)
             {
                 ctx.redraw = Deki::Rect{ part.left - strip.left, part.top - strip.top, part.right - strip.left,
                                          part.bottom - strip.top };
@@ -1091,7 +1103,19 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             // across what is drawn, and nothing when the renderer will cover all
             // of it (a full-screen background).
             const uint64_t clearStart = RenderProfiler::IsEnabled() ? RenderProfiler::Now() : 0;
-            if (keep)
+            if (addsOnly && !Touches(*notOverLast, part) &&
+                scan->ReadShown(part,
+                                buffer + static_cast<size_t>(part.top - strip.top) * stripPitch +
+                                    static_cast<size_t>(part.left - strip.left) * bpp,
+                                stripPitch))
+            {
+                ctx.overLast = true;
+                if (RenderProfiler::IsEnabled())
+                {
+                    RenderProfiler::Count("Parts drawn over the frame shown");
+                }
+            }
+            else if (keep)
             {
                 CopyPixels(buffer, stripPitch, wholeAt, pitch, stripPitch, sh);
             }
@@ -1099,7 +1123,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             {
                 // Nothing: every pixel is drawn over.
             }
-            else if (!partial && m_Renderer->ClearsLazily())
+            else if (!cut && m_Renderer->ClearsLazily())
             {
                 // Left to the renderer, as for a whole frame: run before the
                 // first draw that does not cover it, or taken by a pass that
@@ -1111,7 +1135,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
                 m_ClearRects = nullptr;
                 ctx.clear = &stripClear;
             }
-            else if (partial)
+            else if (cut)
             {
                 FillRect(buffer, sw, sh, m_ColorFormat, ctx.redraw.left, ctx.redraw.top, ctx.redraw.Width(),
                          ctx.redraw.Height(), clear.r, clear.g, clear.b);
@@ -1331,6 +1355,49 @@ bool DekiRenderSystem::SetBandRows(int32_t rows)
                       m_BandColumns ? (m_BandReverse ? "right to left" : "left to right") : "bottom to top");
     }
     return true;
+}
+
+bool DekiRenderSystem::Touches(const std::vector<Deki::Rect>& rects, const Deki::Rect& part)
+{
+    return std::any_of(
+        rects.begin(), rects.end(), [&](const Deki::Rect& r)
+        { return r.left < part.right && r.right > part.left && r.top < part.bottom && r.bottom > part.top; });
+}
+
+void DekiRenderSystem::CutOutChanged(const std::vector<Deki::Rect>& rects, std::vector<Deki::Rect>& parts)
+{
+    // A side narrower than this is drawn with the middle: a part of its own
+    // costs a walk of the scene.
+    constexpr int32_t kLeastSide = 64;
+    const size_t count = parts.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+        const Deki::Rect part = parts[i];
+        int32_t left = part.right, right = part.left;
+        for (const Deki::Rect& r : rects)
+        {
+            if (r.top < part.bottom && r.bottom > part.top && r.left < part.right && r.right > part.left)
+            {
+                left = std::min(left, std::max(r.left, part.left));
+                right = std::max(right, std::min(r.right, part.right));
+            }
+        }
+        if (right <= left)
+        {
+            continue;
+        }
+        left = left - part.left >= kLeastSide ? left : part.left;
+        right = part.right - right >= kLeastSide ? right : part.right;
+        parts[i] = Deki::Rect{ left, part.top, right, part.bottom };
+        if (left > part.left)
+        {
+            parts.push_back(Deki::Rect{ part.left, part.top, left, part.bottom });
+        }
+        if (right < part.right)
+        {
+            parts.push_back(Deki::Rect{ right, part.top, part.right, part.bottom });
+        }
+    }
 }
 
 void DekiRenderSystem::StripParts(const DirtyRegion* changes, const Deki::Rect& strip, const IScanOrderedDisplay* scan,

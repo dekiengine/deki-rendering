@@ -88,6 +88,10 @@ struct RenderContext
     // changes sees it in AddChanges.
     int32_t scrollX = 0;
     int32_t scrollY = 0;
+    // `buffer` holds the last frame's pixels of what is to be drawn, and
+    // DekiRenderer::OnlyAdds said the rest of this frame goes over them: only
+    // that is drawn.
+    bool overLast = false;
 };
 
 /// Base class for renderers. Subclass it for a custom rendering strategy;
@@ -177,6 +181,13 @@ public:
         static const std::vector<Deki::Rect> kNone;
         return kNone;
     }
+
+    /// After FindChanges with ctx.movable: whether this frame only lays
+    /// something new over the last one (a popup and the shade behind it), so
+    /// that Render with ctx.overLast may start from the last frame's pixels.
+    /// `except` then holds where that is not so, and all is drawn as usual.
+    /// The default is no.
+    virtual bool OnlyAdds([[maybe_unused]] const std::vector<Deki::Rect>*& except) const { return false; }
 };
 
 }  // namespace DekiRendering

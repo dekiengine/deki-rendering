@@ -420,6 +420,11 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
             {
                 return;
             }
+            // Its pixels are there already, from the last frame.
+            if (ctx.overLast && g.drawIndex < m_AddsFrom)
+            {
+                return;
+            }
         }
 
         // Cull before RenderContent, which may rasterise text, bake a gradient
@@ -563,6 +568,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 Deki::Memory::Free(const_cast<uint8_t*>(source.pixels));
             }
             m_Changes->SetFull();
+            m_UnknownPlace = true;
             NoteDraw(renderer, 0, Deki::Rect{}, Deki::Rect{}, 0, Deki::Rect{}, 0, record);
             return;
         }
@@ -1512,6 +1518,8 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     m_Moves.clear();
     m_MoveRects.clear();
     m_MoveNotes.clear();
+    m_AddsOnly = false;
+    m_UnknownPlace = false;
     m_Noted.clear();
     m_Movable = ctx.movable;
     m_MoveAsked = ctx.movable && sameView && !moved && m_ExecPasses.empty() && !FrameDebug::Capturing();
@@ -1654,6 +1662,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     if (m_MoveAsked)
     {
         ResolveMoves(viewWidth, viewHeight, frameCtx.camera->clearEveryFrame);
+        FindAdded(static_cast<int64_t>(viewWidth) * viewHeight);
     }
 
     // Renderers not met this time (destroyed, inactive) leave their pixels.
@@ -1663,6 +1672,10 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
         {
             const DrawRecord& gone = it->second;
             Note(gone.area, gone.drawIndex, true);
+            if (m_AddsOnly && !gone.area.Empty())
+            {
+                m_NotOverLast.push_back(gone.area);
+            }
             // Drawn over a block last frame: the move takes its pixels along.
             AddTaken(gone.area, gone.drawIndex);
             if (it->second.reuseSlot != 0)
@@ -1699,6 +1712,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     if (m_Lighting.On())
     {
         DropMoves();
+        m_AddsOnly = false;
     }
     for (const MovedPart& block : m_Moves)
     {
@@ -2643,6 +2657,55 @@ const std::vector<Deki::Rect>& Standard2DRenderer::MovedBlocks(int32_t& dx, int3
     dx = m_MoveX;
     dy = m_MoveY;
     return m_MoveRects;
+}
+
+bool Standard2DRenderer::OnlyAdds(const std::vector<Deki::Rect>*& except) const
+{
+    except = &m_NotOverLast;
+    return m_AddsOnly;
+}
+
+void Standard2DRenderer::FindAdded(int64_t view)
+{
+    // Of the screen, all that is new together: less is drawn soon enough as it
+    // is. A shade may come in pieces, each of them at least this part.
+    constexpr int64_t kAtLeastPart = 4;
+    constexpr int64_t kPieceAtLeastPart = 32;
+    int64_t together = 0;
+    m_AddsOnly = false;
+    m_NotOverLast.clear();
+    if (!m_Moves.empty() || m_UnknownPlace)
+    {
+        return;
+    }
+    for (const MoveNote& n : m_MoveNotes)
+    {
+        const bool isNew = n.changed && n.old.Empty() && !n.area.Empty();
+        if (isNew && AreaOf(n.area) * kPieceAtLeastPart >= view)
+        {
+            m_AddsFrom = together == 0 ? n.drawIndex : std::min(m_AddsFrom, n.drawIndex);
+            together += AreaOf(n.area);
+        }
+    }
+    m_AddsOnly = together * kAtLeastPart >= view;
+    if (!m_AddsOnly)
+    {
+        return;
+    }
+    for (const MoveNote& n : m_MoveNotes)
+    {
+        const bool under = n.drawIndex < m_AddsFrom;
+        // The last frame's pixels show what it was.
+        if (n.changed && !n.old.Empty())
+        {
+            m_NotOverLast.push_back(n.old);
+        }
+        // Changed under what is new, or over it and already in those pixels.
+        if (n.changed == under && !n.area.Empty())
+        {
+            m_NotOverLast.push_back(n.area);
+        }
+    }
 }
 
 void Standard2DRenderer::ResolveMoves(int32_t viewWidth, int32_t viewHeight, bool clears)

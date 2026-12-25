@@ -83,6 +83,7 @@ public:
     ~Standard2DRenderer() override;
     bool ScrolledBy(int32_t& dx, int32_t& dy) const override;
     const std::vector<Deki::Rect>& MovedBlocks(int32_t& dx, int32_t& dy) const override;
+    bool OnlyAdds(const std::vector<Deki::Rect>*& except) const override;
     const std::vector<Deki::Rect>& ScrollPins() const override { return m_PinRects; }
 
     /// Adds a custom render pass. Not owned: the caller manages its lifetime.
@@ -542,6 +543,16 @@ private:
     // This FindChanges may find some. What each draw did is then kept while
     // the frame is walked, and looked at once all of them are known.
     bool m_MoveAsked = false;
+    // OnlyAdds: something large is new, and lies over a frame that is
+    // otherwise as it was. Drawn over the last frame's pixels, a frame starts
+    // at this place in the draw order, except in m_NotOverLast: there
+    // something under it changed too, or stays above it.
+    bool m_AddsOnly = false;
+    uint32_t m_AddsFrom = 0;
+    std::vector<Deki::Rect> m_NotOverLast;
+    // A draw whose place is known only as it is drawn (Source::ownsPixels).
+    bool m_UnknownPlace = false;
+    void FindAdded(int64_t view);
     // Or a later one may (RenderContext::movable).
     bool m_Movable = false;
     struct MoveNote

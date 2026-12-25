@@ -138,6 +138,8 @@ public:
     int blocksMoved = 0;
     int64_t pixelsMoved = 0;
     int64_t pixelsSent = 0;
+    // read back from the frame shown, for what only gets something on top
+    int64_t pixelsRead = 0;
     int frames = 0;
 
     SheetDisplay()
@@ -151,6 +153,7 @@ public:
         blocksMoved = 0;
         pixelsMoved = 0;
         pixelsSent = 0;
+        pixelsRead = 0;
         frames = 0;
     }
 
@@ -211,6 +214,17 @@ public:
                         static_cast<size_t>(dest.Width()) * 2);
         }
         pixelsMoved += static_cast<int64_t>(dest.Width()) * dest.Height();
+    }
+    bool ReadShown(const Deki::Rect& part, uint8_t* into, size_t strideBytes) override
+    {
+        EXPECT_TRUE(part.left >= 0 && part.top >= 0 && part.right <= kW && part.bottom <= kH && !part.Empty());
+        for (int32_t y = part.top; y < part.bottom; ++y)
+        {
+            std::memcpy(into + static_cast<size_t>(y - part.top) * strideBytes,
+                        &shown[(static_cast<size_t>(y) * kW + part.left) * 2], static_cast<size_t>(part.Width()) * 2);
+        }
+        pixelsRead += static_cast<int64_t>(part.Width()) * part.Height();
+        return true;
     }
     void PresentStrip(const ScanStrip& s) override
     {
@@ -901,4 +915,112 @@ TEST(MovedBlock, FramesOfAListWithRandomChangesMatchWholeFrames)
     }
     EXPECT_GT(moves, 2500);
     EXPECT_GT(several, 500);
+}
+
+// A popup with a see-through shade over the whole screen: the page under it is
+// not drawn again, its pixels are read from the frame shown.
+TEST(MovedBlock, APopupIsDrawnOverTheFrameShown)
+{
+    Panel p;
+    Deki::Object* shade = p.Add(nullptr, "Shade", kW / 2, kH / 2, kW, kH, true, 21, 60);
+    Deki::Object* popup = p.Add(nullptr, "Popup", kW / 2, kH / 2, 80, 50, false, 22, 61);
+    shade->SetActive(false);
+    popup->SetActive(false);
+    ASSERT_EQ(p.Frame(), 0);
+    for (int turn = 0; turn < 3; ++turn)
+    {
+        shade->SetActive(true);
+        popup->SetActive(true);
+        ASSERT_EQ(p.Frame(), 0) << "opening, turn " << turn;
+        EXPECT_EQ(p.display.pixelsRead, static_cast<int64_t>(kW) * kH);
+        shade->SetActive(false);
+        popup->SetActive(false);
+        ASSERT_EQ(p.Frame(), 0) << "closing, turn " << turn;
+        EXPECT_EQ(p.display.pixelsRead, 0);
+    }
+}
+
+// The same with a shade in pieces, one under the other.
+TEST(MovedBlock, AShadeInPiecesIsDrawnOverTheFrameShown)
+{
+    Panel p;
+    auto* shade = new Deki::Object("Shade");
+    p.scene.AddObject(shade);
+    constexpr int kPieces = 8, kTall = kH / kPieces;
+    for (int i = 0; i < kPieces; ++i)
+    {
+        p.Add(shade, "Shade piece", kW / 2, i * kTall + kTall / 2, kW, kTall, true, 30 + static_cast<uint32_t>(i), 60);
+    }
+    shade->SetActive(false);
+    ASSERT_EQ(p.Frame(), 0);
+    shade->SetActive(true);
+    ASSERT_EQ(p.Frame(), 0);
+    EXPECT_EQ(p.display.pixelsRead, static_cast<int64_t>(kW) * kH);
+}
+
+// The same, while a tile under it changes and something stays above it: only
+// there is the page drawn again.
+TEST(MovedBlock, WhatChangesUnderAPopupIsDrawnAgain)
+{
+    Panel p;
+    Deki::Object* shade = p.Add(nullptr, "Shade", kW / 2, kH / 2, kW, kH, true, 21, 40);
+    shade->SetActive(false);
+    p.toast->SetActive(true);
+    ASSERT_EQ(p.Frame(), 0);
+    shade->SetActive(true);
+    p.page->GetChildren()[1]->GetComponent<Picture>()->Make(52, 36, true, 77);
+    ASSERT_EQ(p.Frame(), 0);
+    EXPECT_GT(p.display.pixelsRead, static_cast<int64_t>(kW) * kH / 4);
+    EXPECT_LT(p.display.pixelsRead, static_cast<int64_t>(kW) * kH);
+}
+
+// Popups that come and go in any order while things under and over them change:
+// every frame equals the one drawn whole.
+TEST(MovedBlock, FramesOfRandomPopupsMatchWholeFrames)
+{
+    int read = 0;
+    for (uint32_t run = 0; run < 3; ++run)
+    {
+        Panel p;
+        Deki::Object* shade = p.Add(nullptr, "Shade", kW / 2, kH / 2, kW, kH, true, 21, 40);
+        Deki::Object* popup = p.Add(nullptr, "Popup", kW / 2, kH / 2, 80, 50, false, 22, 41);
+        Deki::Object* half = p.Add(nullptr, "Half", kW / 4, kH / 2, kW / 2, kH, true, 23, 8);
+        ASSERT_EQ(p.Frame(), 0);
+        uint32_t seed = 20261225u + run * 7919u;
+        auto rnd = [&](int n)
+        {
+            seed = seed * 1103515245u + 12345u;
+            return static_cast<int>((seed >> 16) % static_cast<uint32_t>(n));
+        };
+        const std::vector<Deki::Object*> tiles(p.page->GetChildren().begin() + 1, p.page->GetChildren().end());
+        for (int frame = 0; frame < 1500; ++frame)
+        {
+            for (Deki::Object* o : { shade, popup, half, p.toast, p.badge, tiles[0] })
+            {
+                if (rnd(5) == 0)
+                {
+                    o->SetActive(!o->IsActive());
+                }
+            }
+            if (rnd(4) == 0)
+            {
+                tiles[1]->GetComponent<Picture>()->Make(52, 36, true, 100 + static_cast<uint32_t>(frame));
+            }
+            if (rnd(4) == 0)
+            {
+                Panel::Nudge(tiles[2], rnd(5) - 2, rnd(5) - 2);
+            }
+            if (rnd(9) == 0)
+            {
+                shade->GetComponent<Picture>()->sortingOrder = rnd(2) ? 40 : 7;
+            }
+            if (rnd(6) == 0)
+            {
+                p.MoveSheet(rnd(Panel::kPageW));
+            }
+            ASSERT_EQ(p.Frame(), 0) << "run " << run << ", frame " << frame;
+            read += p.display.pixelsRead > 0 ? 1 : 0;
+        }
+    }
+    EXPECT_GT(read, 300);
 }

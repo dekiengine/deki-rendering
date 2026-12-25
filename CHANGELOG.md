@@ -23,6 +23,10 @@ alongside one that has them.
   where it was but for whole pixels is not measured from its picture again.
 - **A translucent column stretched across is drawn a row at a time**
   (`Source::stretchWidth`): the light along a card's edge, a soft shadow.
+- **A popup opens without drawing the page under it again.** Something large
+  that is new on top, see-through or not, is drawn over the frame shown, on a
+  display that can read it back (`IScanOrderedDisplay::ReadShown`, a MIPI-DSI
+  panel today). Only where the page changed in the same frame is it drawn too.
 - A renderer of your own that moves blocks answers `MovedBlocks` (a list) in
   place of `MovedBlock` (one).
 

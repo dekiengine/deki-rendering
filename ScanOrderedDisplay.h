@@ -135,6 +135,18 @@ public:
         return count == 1 && MovePixels(dests[0], dx, dy);
     }
 
+    /// Copies the shown frame's pixels of `part` (half-open, on the screen) to
+    /// `into`, its rows `strideBytes` apart: a strip that only gets something
+    /// new on top starts from them. False when it cannot, the default; the
+    /// strip is then drawn from the bottom up.
+    virtual bool ReadShown(const Deki::Rect& part, uint8_t* into, size_t strideBytes)
+    {
+        (void)part;
+        (void)into;
+        (void)strideBytes;
+        return false;
+    }
+
     /// Frames are drawn whole and sent with Present or PresentRegions, not
     /// PresentStrip. Called once rendering is set up, before a scene loads:
     /// a display that sends whole frames through buffers of its own makes them

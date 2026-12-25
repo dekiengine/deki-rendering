@@ -165,6 +165,11 @@ private:
     static constexpr int64_t kRecordCostPixels = 32768;
     int64_t m_RecordCostPixels = kRecordCostPixels;  // SetRecordCostPixels
     bool PartWorthTwoCores(const DirtyRegion& changes, const IScanOrderedDisplay* scan) const;
+    // Whether any of `rects` lies on `part`.
+    static bool Touches(const std::vector<Deki::Rect>& rects, const Deki::Rect& part);
+    // Cuts each of `parts` in up to three across, so that what `rects` hold
+    // of it is a part of its own.
+    static void CutOutChanged(const std::vector<Deki::Rect>& rects, std::vector<Deki::Rect>& parts);
     // The parts of `strip` to draw and send: the whole strip without
     // `changes`; otherwise what changed in it (nothing: none), as one part,
     // at the strip's whole length unless the display sends only what it is
