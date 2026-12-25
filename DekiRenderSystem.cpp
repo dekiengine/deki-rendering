@@ -980,20 +980,21 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     {
         m_Owed.clear();
     }
-    // A block that only moved (a page sliding in): the display moves its
-    // pixels from the frame it shows, and only what changed besides is drawn.
-    // When most of the screen changed anyway, or the display cannot, the
-    // block is drawn with the rest.
+    // Blocks that only moved (a page sliding in, a list's rows): the display
+    // moves their pixels from the frame it shows, and only what changed
+    // besides is drawn. When most of the screen changed anyway, or the display
+    // cannot, they are drawn with the rest.
     bool moved = false;
     if (changes)
     {
-        Deki::Rect dest;
         int32_t moveX = 0, moveY = 0;
-        if (m_Renderer->MovedBlock(dest, moveX, moveY))
+        const std::vector<Deki::Rect>& blocks = m_Renderer->MovedBlocks(moveX, moveY);
+        if (!blocks.empty())
         {
             const uint64_t moveStart = RenderProfiler::IsEnabled() ? RenderProfiler::Now() : 0;
             const bool most = MostOfScreen(*changes);
-            moved = canMove && !most && scan->MovePixels(dest, moveX, moveY);
+            moved =
+                canMove && !most && scan->MoveBlocks(blocks.data(), static_cast<int32_t>(blocks.size()), moveX, moveY);
             if (RenderProfiler::IsEnabled())
             {
                 RenderProfiler::Count(moved  ? "Blocks moved"
@@ -1002,7 +1003,10 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             }
             if (!moved)
             {
-                m_Changed.Add(dest);
+                for (const Deki::Rect& block : blocks)
+                {
+                    m_Changed.Add(block);
+                }
                 m_Changed.Align(kRedrawAlign);
             }
             else if (RenderProfiler::IsEnabled())

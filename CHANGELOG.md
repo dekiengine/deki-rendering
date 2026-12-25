@@ -8,6 +8,22 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Changed
+- **A list that scrolls is moved, not drawn again.** 0.70 moved one solid
+  picture that slid (a page). Now every solid picture that moved by the same
+  is moved, each with what lies on it: the tiles or rows of a list. Tiles cut
+  off by the list's own clip move too. On a page of one colour the whole list
+  moves as one block, gaps included, and only what comes into view is drawn;
+  on any other page the gaps are drawn too, and the display has to move
+  several blocks at once (`IScanOrderedDisplay::MoveBlocks`, a MIPI-DSI panel
+  today); others get the list drawn as before.
+- **Finding what changed is quicker while things move.** A renderer that is
+  where it was but for whole pixels is not measured from its picture again.
+- A renderer of your own that moves blocks answers `MovedBlocks` (a list) in
+  place of `MovedBlock` (one).
+
 ## 0.70.0
 
 ### Added

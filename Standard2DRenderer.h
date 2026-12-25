@@ -82,7 +82,7 @@ public:
     bool FindChanges(Deki::Scene* scene, const RenderContext& ctx, DirtyRegion& changed) override;
     ~Standard2DRenderer() override;
     bool ScrolledBy(int32_t& dx, int32_t& dy) const override;
-    bool MovedBlock(Deki::Rect& dest, int32_t& dx, int32_t& dy) const override;
+    const std::vector<Deki::Rect>& MovedBlocks(int32_t& dx, int32_t& dy) const override;
     const std::vector<Deki::Rect>& ScrollPins() const override { return m_PinRects; }
 
     /// Adds a custom render pass. Not owned: the caller manages its lifetime.
@@ -426,8 +426,14 @@ private:
         // whether it covers the whole view; -1 when that was not asked
         int8_t stillCovers = -1;
         bool stillOccludes = false;
+        bool stillPlain = false;
+        // Drawn unturned, on whole pixels and smaller than the view: found
+        // somewhere else it is the same drawing there (MeasureMoved).
+        bool stillMoves = false;
         // where on screen (BuiltinGeometry::screenX, Y)
         float stillX = 0.0f, stillY = 0.0f;
+        // its opaque inside from the whole pixel it is drawn at, when it was asked and it has one
+        Deki::Rect stillInside{};
         // m_ScrollOriginX, Y then
         int32_t stillOriginX = 0, stillOriginY = 0;
         QuadBlit::ClipRect stillClip{};
@@ -508,32 +514,73 @@ private:
     void Note(const Deki::Rect& rect, uint32_t drawIndex, bool old);
     // Adds them to m_Changes; with `hide`, less what occluders cover.
     void AddNoted(bool hide);
-    // A block that only moved (RenderContext::movable): an opaque picture
-    // drawn 1:1 (the carrier), the same as last frame but for its place, a
-    // whole number of pixels away. Where it covered the view both times
-    // (`dest`, as it lies now), this frame's pixels are the last one's
-    // moved by (dx, dy): its own, and those of whatever is drawn over it
-    // and moved the same way. What is drawn over it and did not (it stayed,
-    // changed, came or went) is drawn again, where it is and where the move
-    // puts its old pixels.
+    // Blocks that only moved (RenderContext::movable), all by the same (dx,
+    // dy): opaque pictures drawn 1:1 (the carriers), each the same as last
+    // frame but for its place, a whole number of pixels away. Where one
+    // covered the view both times (`dest`, as it lies now), this frame's
+    // pixels are the last one's moved by (dx, dy): its own, and those of
+    // whatever is drawn over it and moved the same way. What is drawn over
+    // it and did not (it stayed, changed, came or went) is drawn again,
+    // where it is and where the move puts its old pixels.
+    //
+    // A page sliding in is one block, and a list that scrolls one for each
+    // row; or one for all of it, the gaps too, where it lies on one colour,
+    // which looks the same wherever it is moved to: the carrier is then what
+    // draws that colour, though it stayed.
     struct MovedPart
     {
-        bool on = false;
-        int32_t dx = 0, dy = 0;
         Deki::Rect dest{};
-        // the carrier's place in the draw order, now and last frame
-        uint32_t drawIndex = 0;
-        uint32_t oldDrawIndex = 0;
+        // the carrier's place in the draw order, now and last frame; -1 for
+        // the clear colour, which lies under everything
+        int64_t drawIndex = 0;
+        int64_t oldDrawIndex = 0;
     };
-    MovedPart m_Move;
-    // This FindChanges may find one, and the fewest pixels worth moving.
+    std::vector<MovedPart> m_Moves;
+    int32_t m_MoveX = 0, m_MoveY = 0;
+    // MovedBlocks' answer
+    std::vector<Deki::Rect> m_MoveRects;
+    // This FindChanges may find some. What each draw did is then kept while
+    // the frame is walked, and looked at once all of them are known.
     bool m_MoveAsked = false;
-    int64_t m_MoveAtLeast = 0;
-    // Draws met before the carrier that drew last frame and draw nothing
-    // now: the order check passes them over, and one that lay over the
-    // carrier then left pixels the move takes along.
-    std::vector<NotedChange> m_GoneBeforeMove;
-    std::vector<Deki::Rect> m_MovePieces;
+    // Or a later one may (RenderContext::movable).
+    bool m_Movable = false;
+    struct MoveNote
+    {
+        const RendererComponent* renderer = nullptr;
+        Deki::Rect area{}, old{};
+        // its opaque rect, when it could carry a block (empty: it could not)
+        Deki::Rect cover{};
+        uint32_t drawIndex = 0, oldDrawIndex = 0;
+        // how far it moved
+        int32_t dx = 0, dy = 0;
+        bool met = false;
+        // it is drawn otherwise, elsewhere or in another order
+        bool changed = false;
+        // but for its place, it is drawn as it was
+        bool alike = false;
+        // and cut by its clip where it was
+        bool cutAlike = false;
+        // `cover` is one colour
+        bool plain = false;
+    };
+    std::vector<MoveNote> m_MoveNotes;
+    std::vector<Deki::Rect> m_MovePieces, m_MoveNext, m_MoveSpare;
+    // Finds the blocks in m_MoveNotes, and notes what is to be drawn again.
+    void ResolveMoves(int32_t viewWidth, int32_t viewHeight, bool clears);
+    // One block for all of them, when they lie on one colour and that leaves
+    // less to draw.
+    bool MoveAsOne();
+    bool MovedAlong(const MoveNote& note) const
+    {
+        return !m_Moves.empty() && note.alike && note.dx == m_MoveX && note.dy == m_MoveY;
+    }
+    // What of `from` no rect of `less` covers, into `out`.
+    void SubtractBlocks(const Deki::Rect& from, std::vector<Deki::Rect>& out);
+    // The blocks are drawn as any other change after all.
+    void DropMoves();
+    // Takes `r`, drawn last frame, into the changes where the blocks bring it:
+    // it is not there any more.
+    void AddTaken(const Deki::Rect& r, uint32_t oldDrawIndex);
     // Where a draw is, for MovedPart: its signature without its place, the
     // whole pixel it is drawn at, its opaque rect when it could carry a
     // block (empty: it could not), and whether it is drawn into the frame.
@@ -542,6 +589,7 @@ private:
         uint64_t content = 0;
         int32_t x = 0, y = 0;
         Deki::Rect cover{};
+        bool plain = false;
         bool inFrame = false;
     };
     // Whether one of them covers all that ctx draws.
@@ -565,8 +613,11 @@ private:
         const uint8_t* pixels = nullptr;
         uint32_t revision = 0;
         int32_t width = 0, height = 0, stride = 0;
-        uint8_t known = 0;  // bit 0: interior, bit 1: visible box
+        // bit 0: interior, bit 1: visible box, bit 2: plain
+        uint8_t known = 0;
         bool hasInterior = false, hasVisible = false;
+        // the interior is one colour
+        bool plain = false;
         Deki::Rect interior, visible;
     };
     PackedPixels m_Packed;
@@ -579,6 +630,8 @@ private:
     SourceFacts* m_SourceFacts = nullptr;
     SourceFacts* FactsOf(const QuadBlit::Source& source);
     bool OpaqueInteriorOf(const QuadBlit::Source& source, Deki::Rect& rect);
+    // Whether the picture's pixels are all one colour.
+    bool PlainPicture(const QuadBlit::Source& source);
     bool VisibleBoundsOf(const QuadBlit::Source& source, Deki::Rect& rect);
     // The source cut down to its box of non-transparent pixels, and where
     // that box starts in the source as drawn (with its flips). False when
@@ -595,11 +648,12 @@ private:
     // screenSignature and pin: see DrawRecord and m_Pins (0 and empty when
     // not scrolling).
     // placed: where it is drawn, for a block that only moved; null for a
-    // draw found still, which is where its record has it.
+    // draw found still, which is where its record has it, and then `plain`
+    // is where it is one opaque colour.
     void NoteDraw(const RendererComponent* renderer, uint64_t signature, const Deki::Rect& area,
                   const Deki::Rect& reach = Deki::Rect{}, uint64_t screenSignature = 0,
                   const Deki::Rect& pin = Deki::Rect{}, uint32_t drawIndex = 0, DrawRecord* record = nullptr,
-                  const Placed* placed = nullptr);
+                  const Placed* placed = nullptr, const Deki::Rect& plain = Deki::Rect{});
     void ForgetRecords();
     // Measuring a renderer found the same as last time (its draw key, its
     // content's scale and turn) at the same place on screen, under the same
@@ -608,6 +662,11 @@ private:
     // it may not.
     bool MeasureStill(ReuseEntry& e, DrawRecord& record, BuiltinGeometry& g, const RendererComponent* renderer,
                       bool clipOn, const QuadBlit::ClipRect& clip);
+    // The same, for one that is where it was but for whole pixels, as all of a
+    // list that scrolls: its area, its clip's cut and what it covers are moved
+    // along instead of worked out from its picture. False: measure it whole.
+    bool MeasureMoved(ReuseEntry& e, DrawRecord& record, BuiltinGeometry& g, const RendererComponent* renderer,
+                      const RenderContext& ctx, bool clipOn, const QuadBlit::ClipRect& clip);
     Lighting2D m_LightingRecord;  // the light of the last frame FindChanges compared
 };
 

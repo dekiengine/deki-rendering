@@ -11,6 +11,8 @@
 //   it off or on draws nothing.
 // - A display that cannot move pixels, or says no, gets the block drawn.
 // - A list scrolling beside the rail draws the list, never the whole screen.
+// - A list of tiles that scrolls moves every tile, also those a clip cuts off
+//   at its ends, and draws little more than what comes into view.
 
 #include <gtest/gtest.h>
 
@@ -23,7 +25,9 @@
 #include "deki-rendering/ScanOrderedDisplay.h"
 #include "deki-rendering/Standard2DRenderer.h"
 
+#include <deki/ComponentInterfaceAdapters.h>
 #include <deki/Engine.h>
+#include <deki/IClipProvider.h>
 #include <deki/Object.h>
 #include <deki/Scene.h>
 
@@ -78,6 +82,16 @@ public:
         revision = QuadBlit::NextRevision();
     }
 
+    // One colour all over, as a page's backdrop.
+    void MakePlain(int32_t width, int32_t height, uint16_t colour)
+    {
+        Make(width, height, false, 0);
+        for (size_t i = 0; i < m_Pixels.size(); i += 2)
+        {
+            DekiPixel::Store565(&m_Pixels[i], colour);
+        }
+    }
+
     bool GetContentExtents(float& outW, float& outH) const override
     {
         outW = static_cast<float>(w) / 16.0f;
@@ -118,7 +132,10 @@ public:
     bool assembling = false;
     bool canMove = true;
     bool refuse = false;
+    // moves several blocks in a frame, as a panel with frame buffers can
+    bool severalBlocks = true;
     int moves = 0;
+    int blocksMoved = 0;
     int64_t pixelsMoved = 0;
     int64_t pixelsSent = 0;
     int frames = 0;
@@ -131,6 +148,7 @@ public:
     void Count()
     {
         moves = 0;
+        blocksMoved = 0;
         pixelsMoved = 0;
         pixelsSent = 0;
         frames = 0;
@@ -158,20 +176,41 @@ public:
         {
             return false;
         }
-        EXPECT_TRUE(dest.left >= 0 && dest.top >= 0 && dest.right <= kW && dest.bottom <= kH && !dest.Empty());
-        EXPECT_TRUE(dest.left - dx >= 0 && dest.top - dy >= 0 && dest.right - dx <= kW && dest.bottom - dy <= kH)
-            << "read from outside the screen";
         next = shown;
         assembling = true;
+        MoveOne(dest, dx, dy);
+        ++moves;
+        return true;
+    }
+    bool MoveBlocks(const Deki::Rect* dests, int32_t count, int32_t dx, int32_t dy) override
+    {
+        if (!severalBlocks || count == 1)
+        {
+            return IScanOrderedDisplay::MoveBlocks(dests, count, dx, dy);
+        }
+        EXPECT_FALSE(assembling) << "a move is a frame's first step";
+        next = shown;
+        assembling = true;
+        for (int32_t i = 0; i < count; ++i)
+        {
+            MoveOne(dests[i], dx, dy);
+        }
+        ++moves;
+        blocksMoved += count;
+        return true;
+    }
+    void MoveOne(const Deki::Rect& dest, int32_t dx, int32_t dy)
+    {
+        ASSERT_TRUE(dest.left >= 0 && dest.top >= 0 && dest.right <= kW && dest.bottom <= kH && !dest.Empty());
+        ASSERT_TRUE(dest.left - dx >= 0 && dest.top - dy >= 0 && dest.right - dx <= kW && dest.bottom - dy <= kH)
+            << "read from outside the screen";
         for (int32_t y = dest.top; y < dest.bottom; ++y)
         {
             std::memcpy(&next[(static_cast<size_t>(y) * kW + dest.left) * 2],
                         &shown[(static_cast<size_t>(y - dy) * kW + (dest.left - dx)) * 2],
                         static_cast<size_t>(dest.Width()) * 2);
         }
-        ++moves;
         pixelsMoved += static_cast<int64_t>(dest.Width()) * dest.Height();
-        return true;
     }
     void PresentStrip(const ScanStrip& s) override
     {
@@ -624,4 +663,242 @@ TEST(MovedBlock, FramesOfRandomMovesAndChangesMatchWholeFrames)
     }
     // Many of them were moves (the sheet is off, or off screen, in the others).
     EXPECT_GT(moves, 450);
+}
+
+namespace
+{
+
+// Cuts off what its children draw outside it.
+class Window : public Deki::Component, public Deki::IClipProvider
+{
+public:
+    static const Deki::ComponentTypeInfo kTypeInfo;
+    Window() { SetTypeInfo(&kTypeInfo); }
+
+    float width = 1.0f, height = 1.0f;
+
+    float GetClipWidth() const override { return width; }
+    float GetClipHeight() const override { return height; }
+};
+const Deki::ComponentTypeInfo Window::kTypeInfo =
+    Deki::MakeHandWrittenTypeInfo<Window, Deki::Component>(/*declaresUpdate=*/false);
+const bool s_WindowClips = []()
+{
+    Deki::ComponentInterfaceAdapters::Register(Deki::IClipProvider::kInterfaceID, Deki::TypeId<Window>(),
+                                               [](Deki::Component* c) -> void*
+                                               { return static_cast<Deki::IClipProvider*>(static_cast<Window*>(c)); });
+    return true;
+}();
+
+// Two columns of tiles in a clip of their own, as a page of a home screen
+// that scrolls: every tile opaque, with a soft picture on it, and one of the
+// columns longer than what shows.
+struct TileList
+{
+    static constexpr int kLeft = 36, kTop = 12, kWide = 120, kHigh = 80;
+    static constexpr int kTileW = 56, kTileH = 28, kPitch = 32, kRows = 6;
+
+    Panel p;
+    Deki::Object* view = nullptr;
+    Deki::Object* list = nullptr;
+    std::vector<Deki::Object*> tiles;
+    std::vector<Deki::Object*> marks;
+    int at = 0;
+
+    // On a page of one colour, or on one with a picture all over it
+    explicit TileList(bool plain = false)
+    {
+        if (plain)
+        {
+            Backdrop()->MakePlain(Panel::kPageW, kH, 0x39C7);
+        }
+        p.sheet->SetActive(false);
+        for (Deki::Object* tile :
+             std::vector<Deki::Object*>(p.page->GetChildren().begin() + 1, p.page->GetChildren().end()))
+        {
+            tile->SetActive(false);
+        }
+        // Over the list and still: a header it passes under would be drawn so.
+        p.toast->SetX(static_cast<float>(140 - kW / 2) / 16.0f);
+        view = new Deki::Object("View");
+        view->SetX(static_cast<float>(kLeft + kWide / 2 - kW / 2) / 16.0f);
+        view->SetY(static_cast<float>(kH / 2 - (kTop + kHigh / 2)) / 16.0f);
+        auto* clip = view->AddComponent<Window>();
+        clip->width = static_cast<float>(kWide) / 16.0f;
+        clip->height = static_cast<float>(kHigh) / 16.0f;
+        p.scene.AddObject(view);
+        list = new Deki::Object("List");
+        view->AddChild(list);
+        for (int i = 0; i < kRows * 2; ++i)
+        {
+            auto* tile = new Deki::Object("Tile");
+            const int x = (i % 2 == 0 ? kTileW / 2 : kWide - kTileW / 2) - kWide / 2;
+            const int y = kTileH / 2 + (i / 2) * kPitch - kHigh / 2;
+            tile->SetX(static_cast<float>(x) / 16.0f);
+            tile->SetY(static_cast<float>(-y) / 16.0f);
+            list->AddChild(tile);
+            tile->AddComponent<Picture>()->Make(kTileW, kTileH, false, 60 + static_cast<uint32_t>(i));
+            auto* mark = new Deki::Object("Mark");
+            tile->AddChild(mark);
+            auto* picture = mark->AddComponent<Picture>();
+            picture->Make(20, 14, true, 90 + static_cast<uint32_t>(i));
+            picture->sortingOrder = 1;
+            tiles.push_back(tile);
+            marks.push_back(mark);
+        }
+    }
+    Picture* Backdrop() { return p.page->GetChildren()[0]->GetComponent<Picture>(); }
+    void Scroll(int to)
+    {
+        at = to;
+        list->SetY(static_cast<float>(to) / 16.0f);
+    }
+};
+
+}  // namespace
+
+// Up and down through the whole list: all that shows is moved, and what is
+// drawn is the gaps and what comes into view, not the tiles.
+TEST(MovedBlock, AListOfTilesScrollingMovesTheTiles)
+{
+    TileList t;
+    ASSERT_EQ(t.p.Frame(), 0);
+    ASSERT_EQ(t.p.Frame(), 0);
+    int64_t most = 0;
+    int moved = 0, blocks = 0;
+    for (int frame = 0; frame < 48; ++frame)
+    {
+        t.Scroll(frame < 24 ? (frame + 1) * 4 : (47 - frame) * 4);
+        ASSERT_EQ(t.p.Frame(), 0) << "frame " << frame;
+        moved += t.p.display.moves;
+        blocks += t.p.display.blocksMoved;
+        most = std::max(most, t.p.display.pixelsSent);
+    }
+    EXPECT_EQ(moved, 48);
+    EXPECT_GT(blocks, 48 * 4);
+    EXPECT_LE(most, static_cast<int64_t>(TileList::kWide) * TileList::kHigh / 2);
+}
+
+// On one colour the whole list is one block, its gaps too: next to nothing but
+// what comes into view is drawn, by a display that moves one block as well. The
+// colour is the page's, or the clear colour where there is no page.
+TEST(MovedBlock, AListOnOneColourMovesAsOneBlock)
+{
+    for (const bool page : { true, false })
+    {
+        TileList t(true);
+        t.p.display.severalBlocks = false;
+        t.p.page->GetChildren()[0]->SetActive(page);
+        ASSERT_EQ(t.p.Frame(), 0);
+        ASSERT_EQ(t.p.Frame(), 0);
+        int64_t most = 0;
+        for (int frame = 0; frame < 48; ++frame)
+        {
+            t.Scroll(frame < 24 ? (frame + 1) * 4 : (47 - frame) * 4);
+            ASSERT_EQ(t.p.Frame(), 0) << "frame " << frame;
+            EXPECT_EQ(t.p.display.moves, 1) << "frame " << frame;
+            most = std::max(most, t.p.display.pixelsSent);
+        }
+        EXPECT_LE(most, static_cast<int64_t>(TileList::kWide) * TileList::kHigh / 5);
+    }
+}
+
+// The page changes its colour, or gets a picture, as the list moves.
+TEST(MovedBlock, APageThatChangesUnderAListIsDrawn)
+{
+    TileList t(true);
+    ASSERT_EQ(t.p.Frame(), 0);
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        t.Scroll((frame % 10) * 3);
+        if (frame % 3 == 1)
+        {
+            t.Backdrop()->MakePlain(Panel::kPageW, kH, static_cast<uint16_t>(0x1000 + frame * 77));
+        }
+        if (frame % 7 == 5)
+        {
+            t.Backdrop()->Make(Panel::kPageW, kH, false, 40 + static_cast<uint32_t>(frame));
+        }
+        ASSERT_EQ(t.p.Frame(), 0) << "frame " << frame;
+    }
+}
+
+// A display that moves one block and no more gets the list drawn.
+TEST(MovedBlock, ADisplayThatMovesOneBlockGetsTheListDrawn)
+{
+    TileList t;
+    t.p.display.severalBlocks = false;
+    ASSERT_EQ(t.p.Frame(), 0);
+    for (int frame = 0; frame < 24; ++frame)
+    {
+        t.Scroll((frame + 1) * 3);
+        ASSERT_EQ(t.p.Frame(), 0) << "frame " << frame;
+        EXPECT_EQ(t.p.display.moves, 0);
+        EXPECT_GT(t.p.display.pixelsSent, 0);
+    }
+}
+
+// Anything while it scrolls: tiles and what is on them change, come and go,
+// move on their own (one held under a finger), something lies over the list,
+// and every frame equals the one drawn whole.
+TEST(MovedBlock, FramesOfAListWithRandomChangesMatchWholeFrames)
+{
+    int moves = 0, several = 0;
+    for (uint32_t run = 0; run < 6; ++run)
+    {
+        TileList t(run % 2 == 1);
+        t.p.display.severalBlocks = run != 3;
+        t.p.page->GetChildren()[0]->SetActive(run != 5);
+        ASSERT_EQ(t.p.Frame(), 0);
+        uint32_t seed = 20261225u + run * 7919u;
+        auto rnd = [&](int n)
+        {
+            seed = seed * 1103515245u + 12345u;
+            return static_cast<int>((seed >> 16) % static_cast<uint32_t>(n));
+        };
+        for (int frame = 0; frame < 1500; ++frame)
+        {
+            if (rnd(10) < 8)
+            {
+                t.Scroll(std::max(-20, std::min(130, t.at + rnd(31) - 15)));
+            }
+            const size_t one = static_cast<size_t>(rnd(static_cast<int>(t.tiles.size())));
+            switch (rnd(20))
+            {
+                case 0: t.tiles[one]->SetActive(!t.tiles[one]->IsActive()); break;
+                case 1: Panel::Nudge(t.tiles[one], rnd(21) - 10, rnd(21) - 10); break;
+                case 2:
+                    t.tiles[one]->GetComponent<Picture>()->Make(TileList::kTileW, TileList::kTileH, rnd(3) == 0,
+                                                                500 + static_cast<uint32_t>(frame));
+                    break;
+                case 3: t.marks[one]->SetActive(!t.marks[one]->IsActive()); break;
+                case 4: Panel::Nudge(t.marks[one], rnd(9) - 4, rnd(9) - 4); break;
+                case 5:
+                    t.marks[one]->GetComponent<Picture>()->Make(20, 14, rnd(2) == 0,
+                                                                700 + static_cast<uint32_t>(frame));
+                    break;
+                case 6: t.p.toast->SetActive(!t.p.toast->IsActive()); break;
+                case 7: Panel::Nudge(t.p.toast, rnd(13) - 6, rnd(7) - 3); break;
+                case 8: t.tiles[one]->GetComponent<Picture>()->sortingOrder = rnd(3) - 1; break;
+                case 9:
+                    t.view->SetX(static_cast<float>(TileList::kLeft + TileList::kWide / 2 - kW / 2 + rnd(9) - 4) /
+                                 16.0f);
+                    break;
+                case 10: t.view->GetComponent<Window>()->height = static_cast<float>(60 + rnd(24)) / 16.0f; break;
+                case 11: t.p.page->GetChildren()[0]->SetActive(!t.p.page->GetChildren()[0]->IsActive()); break;
+                case 12:
+                    if (run % 2 == 1)
+                    {
+                        t.Backdrop()->MakePlain(Panel::kPageW, kH, static_cast<uint16_t>(rnd(65536)));
+                    }
+                    break;
+                default: break;
+            }
+            ASSERT_EQ(t.p.Frame(), 0) << "run " << run << ", frame " << frame;
+            moves += t.p.display.moves;
+            several += t.p.display.blocksMoved > 1 ? 1 : 0;
+        }
+    }
+    EXPECT_GT(moves, 2500);
+    EXPECT_GT(several, 500);
 }

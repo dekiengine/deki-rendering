@@ -29,6 +29,25 @@ namespace DekiRendering
 
 namespace
 {
+// Blocks that only moved are worth moving from this part of the view up, all
+// together (an eighth): less is drawn again sooner than it is copied. One that
+// is smaller than a sixty-fourth is not looked at, nor more than there is room
+// for with that: each is compared with all that is drawn over it.
+constexpr int64_t kMoveAtLeastPart = 8;
+constexpr int64_t kMoveBlockAtLeastPart = 64;
+constexpr size_t kMostMoves = 64;
+
+int64_t AreaOf(const Deki::Rect& r)
+{
+    return r.Empty() ? 0 : static_cast<int64_t>(r.Width()) * r.Height();
+}
+
+bool Holds(const Deki::Rect& outer, const Deki::Rect& inner)
+{
+    return inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right &&
+           inner.bottom <= outer.bottom;
+}
+
 void SubtractRect(const Deki::Rect& a, const Deki::Rect& b, std::vector<Deki::Rect>& out);
 }
 
@@ -370,7 +389,8 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
         const bool smoothOwed = measuring && m_SmoothWaited && kept && kept->contentKnown && record->reuseSlot != 0 &&
                                 QuadBlit::SmoothCopyWaits(m_ReuseContent[record->reuseSlot - 1].source.pixels);
         if (measuring && kept && geo && !smoothOwed &&
-            MeasureStill(*kept, *record, g, renderer, clipOnAtStart, clipAtStart))
+            (MeasureStill(*kept, *record, g, renderer, clipOnAtStart, clipAtStart) ||
+             MeasureMoved(*kept, *record, g, renderer, ctx, clipOnAtStart, clipAtStart)))
         {
             return;
         }
@@ -726,6 +746,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 // drawn over, and the frame's parts leave it out.
                 g.drawIndex = drawIndex;
                 Deki::Rect occluder{};
+                Deki::Rect opaqueInside{};
                 // Pictures, whose rect is found once, and masks that say
                 // where they are solid (a filled shape): a mask or text that
                 // does not, made again (a new revision), would be walked
@@ -740,6 +761,9 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                         QuadBlit::BlitArea(source, intScreenX, intScreenY, 1.0f, 1.0f, 0.0f, pivotX, pivotY, blitL,
                                            blitT, blitR, blitB))
                     {
+                        opaqueInside =
+                            Deki::Rect{ blitL + inside.left - intScreenX, blitT + inside.top - intScreenY,
+                                        blitL + inside.right - intScreenX, blitT + inside.bottom - intScreenY };
                         const Deki::Rect cover{
                             std::max(area.left, blitL + inside.left), std::max(area.top, blitT + inside.top),
                             std::min(area.right, blitL + inside.right), std::min(area.bottom, blitT + inside.bottom)
@@ -857,6 +881,23 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 placed.x = intScreenX;
                 placed.y = intScreenY;
                 placed.cover = occluder;
+                // One colour looks the same wherever it is moved to: a list on
+                // it moves as one block. A shape's inside is its tint; a
+                // picture is read, once, when it is as large as a block.
+                if (m_Movable && tintA == 255 && drawScaleX == 1.0f && drawScaleY == 1.0f && wt.rotation == 0.0f &&
+                    !useOrderedDither &&
+                    AreaOf(area) * kMoveAtLeastPart >= static_cast<int64_t>(ctx.width) * ctx.height)
+                {
+                    if (source.bytesPerPixel == 1)
+                    {
+                        placed.plain = !occluder.Empty();
+                    }
+                    else if (!source.hasAlpha && !source.hasChromaKey && PlainPicture(source))
+                    {
+                        placed.plain = true;
+                        placed.cover = area;
+                    }
+                }
                 placed.inFrame = ctx.buffer == m_FrameBuffer;
                 NoteDraw(renderer, sig.Value(), area, reach, onScreen.Value(), pin, drawIndex, record, &placed);
                 // Kept for MeasureStill: the content and its area are kept,
@@ -872,7 +913,12 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                         e.stillClip = clipAtStart;
                         e.stillCovers = coversAsked;
                         e.stillOccludes = !occluder.Empty();
-                        e.stillCover = occluder;
+                        e.stillPlain = placed.plain;
+                        e.stillCover = placed.cover;
+                        e.stillMoves = wt.rotation == 0.0f && !snapOff && !g.areaRough && !area.Empty() &&
+                                       !placed.plain && placed.inFrame &&
+                                       AreaOf(area) * kMoveAtLeastPart < static_cast<int64_t>(ctx.width) * ctx.height;
+                        e.stillInside = opaqueInside;
                         e.stillX = g.screenX;
                         e.stillY = g.screenY;
                         e.stillOriginX = m_ScrollOriginX;
@@ -1298,11 +1344,6 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
 
 namespace
 {
-// A block that only moved is worth moving from this part of the view up
-// (an eighth): a smaller one is drawn again sooner than it is copied, and
-// the first found is the one moved.
-constexpr int64_t kMoveAtLeastPart = 8;
-
 // What of `r` shows beside the opaque `o` drawn over it, where that is still
 // one rect: nothing when `o` covers it, less a side `o` covers from edge to
 // edge, and all of it otherwise (cut any other way it would be several).
@@ -1466,13 +1507,14 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
         m_ReuseOn = sameView && epoch == m_ReuseEpoch;
         m_ReuseEpoch = epoch;
     }
-    // A block that only moved is looked for through a camera that stayed,
+    // Blocks that only moved are looked for through a camera that stayed,
     // with no pass drawing in between (it may draw anywhere, over anything).
-    m_Move = MovedPart{};
+    m_Moves.clear();
+    m_MoveRects.clear();
+    m_MoveNotes.clear();
     m_Noted.clear();
-    m_GoneBeforeMove.clear();
+    m_Movable = ctx.movable;
     m_MoveAsked = ctx.movable && sameView && !moved && m_ExecPasses.empty() && !FrameDebug::Capturing();
-    m_MoveAtLeast = static_cast<int64_t>(viewWidth) * viewHeight / kMoveAtLeastPart;
     if (!sameView || (moved && !scroll))
     {
         m_Records.clear();
@@ -1609,6 +1651,11 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     }
     m_StillChanges.clear();
 
+    if (m_MoveAsked)
+    {
+        ResolveMoves(viewWidth, viewHeight, frameCtx.camera->clearEveryFrame);
+    }
+
     // Renderers not met this time (destroyed, inactive) leave their pixels.
     for (auto it = m_Records.begin(); it != m_Records.end();)
     {
@@ -1616,15 +1663,8 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
         {
             const DrawRecord& gone = it->second;
             Note(gone.area, gone.drawIndex, true);
-            // Drawn over the block last frame: the move takes its pixels along.
-            if (m_Move.on && !gone.area.Empty() && gone.drawIndex != kNoOrder && gone.drawIndex > m_Move.oldDrawIndex)
-            {
-                const Deki::Rect taken = MovedInto(gone.area, m_Move.dx, m_Move.dy, m_Move.dest);
-                if (!taken.Empty())
-                {
-                    changed.Add(taken);
-                }
-            }
+            // Drawn over a block last frame: the move takes its pixels along.
+            AddTaken(gone.area, gone.drawIndex);
             if (it->second.reuseSlot != 0)
             {
                 m_Reuse[it->second.reuseSlot - 1].valid = false;
@@ -1654,13 +1694,17 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     // on top only with no light cast over the frame and no pass drawing; and
     // a frame that scrolls has last frame's somewhere else.
     const bool occludersHold = m_ExecPasses.empty() && !m_Lighting.On() && !FrameDebug::Capturing();
-    AddNoted(occludersHold && m_ScrollX == 0 && m_ScrollY == 0);
-    if (m_Move.on && m_Lighting.On())
+    // A light is worked out on screen: the blocks are drawn as any other
+    // change.
+    if (m_Lighting.On())
     {
-        // A light is worked out on screen: the block is drawn as any other.
-        changed.Add(m_Move.dest);
-        m_Move.on = false;
+        DropMoves();
     }
+    for (const MovedPart& block : m_Moves)
+    {
+        m_MoveRects.push_back(block.dest);
+    }
+    AddNoted(occludersHold && m_ScrollX == 0 && m_ScrollY == 0);
     if (occludersHold)
     {
         m_LastOccluders.assign(m_Occluders.begin(), m_Occluders.end());
@@ -1683,7 +1727,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
 
 void Standard2DRenderer::NoteDraw(const RendererComponent* renderer, uint64_t signature, const Deki::Rect& area,
                                   const Deki::Rect& reach, uint64_t screenSignature, const Deki::Rect& pin,
-                                  uint32_t drawIndex, DrawRecord* known, const Placed* placed)
+                                  uint32_t drawIndex, DrawRecord* known, const Placed* placed, const Deki::Rect& plain)
 {
     DrawRecord& record = known ? *known : m_Records[RecordKey{ renderer, kNoPiece }];
     const bool met = record.seen != 0;
@@ -1733,59 +1777,36 @@ void Standard2DRenderer::NoteDraw(const RendererComponent* renderer, uint64_t si
             }
         }
     }
-    // A block that only moved (MovedPart). A draw found still is where its
+    // Blocks that only moved (MovedPart). A draw found still is where its
     // record has it; one that draws nothing has no place.
     const bool asRecord = !placed && signature != 0;
     const uint64_t content = placed ? placed->content : (asRecord ? record.content : 0);
     const int32_t placeX = placed ? placed->x : record.screenX;
     const int32_t placeY = placed ? placed->y : record.screenY;
     const bool inFrame = placed ? placed->inFrame : (asRecord && record.inFrame);
-    // moved as the block did, its pixels with it
-    bool along = false;
-    if (m_MoveAsked && !m_Move.on && met && area.Empty() && !old.Empty())
+    if (m_MoveAsked)
     {
-        m_GoneBeforeMove.push_back(NotedChange{ old, oldIndex, true });
+        // What it changed is noted once every draw is known (ResolveMoves).
+        MoveNote note;
+        note.renderer = renderer;
+        note.area = area;
+        note.old = old;
+        note.drawIndex = drawIndex;
+        note.oldDrawIndex = oldIndex;
+        note.met = met;
+        note.changed = !met || movedBack || record.signature != signature || !same(old, area);
+        note.alike = met && !movedBack && content != 0 && content == record.content && inFrame && record.inFrame &&
+                     !area.Empty() && !old.Empty();
+        note.dx = placeX - record.screenX;
+        note.dy = placeY - record.screenY;
+        note.cutAlike = same(Deki::Rect{ record.reach.left + note.dx, record.reach.top + note.dy,
+                                         record.reach.right + note.dx, record.reach.bottom + note.dy },
+                             reach);
+        note.cover = placed ? placed->cover : plain;
+        note.plain = placed ? placed->plain : !plain.Empty();
+        m_MoveNotes.push_back(note);
     }
-    if (m_MoveAsked && met && !movedBack && content != 0 && content == record.content && inFrame && record.inFrame &&
-        !area.Empty() && !old.Empty())
-    {
-        const int32_t dx = placeX - record.screenX, dy = placeY - record.screenY;
-        const Deki::Rect reached{ record.reach.left + dx, record.reach.top + dy, record.reach.right + dx,
-                                  record.reach.bottom + dy };
-        // Cut by a clip that did not move with it, its pixels are not the same.
-        if ((dx != 0 || dy != 0) && same(reached, reach))
-        {
-            if (m_Move.on)
-            {
-                along = dx == m_Move.dx && dy == m_Move.dy;
-            }
-            else if (placed && !placed->cover.Empty())
-            {
-                // Where it covered the view both times, as it lies now.
-                const Deki::Rect dest = MovedInto(old, dx, dy, placed->cover);
-                if (!dest.Empty() && static_cast<int64_t>(dest.Width()) * dest.Height() >= m_MoveAtLeast)
-                {
-                    m_Move.on = true;
-                    m_Move.dx = dx;
-                    m_Move.dy = dy;
-                    m_Move.dest = dest;
-                    m_Move.drawIndex = drawIndex;
-                    m_Move.oldDrawIndex = oldIndex;
-                    along = true;
-                    for (const NotedChange& gone : m_GoneBeforeMove)
-                    {
-                        const Deki::Rect taken = MovedInto(gone.rect, dx, dy, dest);
-                        if (gone.drawIndex != kNoOrder && gone.drawIndex > oldIndex && !taken.Empty())
-                        {
-                            m_Changes->Add(taken);
-                        }
-                    }
-                    m_GoneBeforeMove.clear();
-                }
-            }
-        }
-    }
-    if (stillOnScreen)
+    else if (stillOnScreen)
     {
         if (!same(old, area) || record.signature != signature)
         {
@@ -1810,23 +1831,6 @@ void Standard2DRenderer::NoteDraw(const RendererComponent* renderer, uint64_t si
             m_PinRects.push_back(pin);
         }
     }
-    else if (along)
-    {
-        // Only what lies outside the block is drawn again: where it was and
-        // the block is not (AddNoted takes the block out of every old
-        // place), and where it is and the block was not.
-        Note(old, oldIndex, true);
-        m_MovePieces.clear();
-        SubtractRect(area, m_Move.dest, m_MovePieces);
-        if (!m_MovePieces.empty())
-        {
-            RenderProfiler::AddObjectRedraw(renderer, RenderProfiler::Redraw::Changed);
-        }
-        for (const Deki::Rect& piece : m_MovePieces)
-        {
-            Note(piece, drawIndex, false);
-        }
-    }
     else if (!met || movedBack || record.signature != signature || (!same(old, area) && !scrolledAlong))
     {
         RenderProfiler::AddObjectRedraw(renderer, met ? RenderProfiler::Redraw::Changed : RenderProfiler::Redraw::New);
@@ -1845,26 +1849,6 @@ void Standard2DRenderer::NoteDraw(const RendererComponent* renderer, uint64_t si
                 Note(old, oldIndex, true);
             }
             Note(area, drawIndex, false);
-        }
-    }
-    else if (m_Move.on)
-    {
-        // Drawn as it was, over a block that moved under it: the move put
-        // the block's old pixels there.
-        const Deki::Rect over = MovedInto(area, 0, 0, m_Move.dest);
-        if (!over.Empty())
-        {
-            RenderProfiler::AddObjectRedraw(renderer, RenderProfiler::Redraw::Changed);
-            Note(over, drawIndex, false);
-        }
-    }
-    if (m_Move.on && !along && met && !old.Empty())
-    {
-        // And where the move puts the pixels it had last frame.
-        const Deki::Rect taken = MovedInto(old, m_Move.dx, m_Move.dy, m_Move.dest);
-        if (!taken.Empty())
-        {
-            m_Changes->Add(taken);
         }
     }
     if (!asRecord)
@@ -1948,7 +1932,108 @@ bool Standard2DRenderer::MeasureStill(ReuseEntry& e, DrawRecord& record, Builtin
         m_Occluders.push_back(Occluder{ e.stillCover, drawIndex });
     }
     NoteDraw(renderer, e.stillSignature, e.stillArea, e.stillReach, e.stillScreenSignature, Deki::Rect{}, drawIndex,
-             &record);
+             &record, nullptr, e.stillPlain ? e.stillCover : Deki::Rect{});
+    return true;
+}
+
+bool Standard2DRenderer::MeasureMoved(ReuseEntry& e, DrawRecord& record, BuiltinGeometry& g,
+                                      const RendererComponent* renderer, const RenderContext& ctx, bool clipOn,
+                                      const QuadBlit::ClipRect& clip)
+{
+    if (!e.still || !e.stillMoves || !e.valid || !e.contentKnown || e.relEmpty || m_ScrollX != 0 || m_ScrollY != 0 ||
+        m_LitInto == LitInto::Layer || FrameDebug::Capturing() || ctx.buffer != m_FrameBuffer || ctx.viewLeft != 0 ||
+        ctx.viewTop != 0)
+    {
+        return false;
+    }
+    if (e.scaleX != g.wt.scaleX || e.scaleY != g.wt.scaleY || e.rotation != g.wt.rotation || g.wt.rotation != 0.0f)
+    {
+        return false;
+    }
+    // The whole pixel it is drawn at, as a whole measure finds it.
+    float screenX = g.screenX, screenY = g.screenY;
+    const FrameCamera& cam = ctx.cam;
+    if (!cam.Snaps())
+    {
+        return false;
+    }
+    if (cam.snapStep > 0)
+    {
+        screenX = cam.SnapX(screenX);
+        screenY = cam.SnapY(screenY);
+    }
+    const int32_t x = static_cast<int32_t>(std::lround(screenX)), y = static_cast<int32_t>(std::lround(screenY));
+    Deki::Rect reach{ x + e.relLeft, y + e.relTop, x + e.relRight, y + e.relBottom };
+    g.areaLeft = reach.left;
+    g.areaTop = reach.top;
+    g.areaRight = reach.right;
+    g.areaBottom = reach.bottom;
+    if (clipOn && clip.IsSet() && !renderer->ignoreClip)
+    {
+        reach.left = std::max(reach.left, clip.left);
+        reach.top = std::max(reach.top, clip.top);
+        reach.right = std::min(reach.right, clip.right);
+        reach.bottom = std::min(reach.bottom, clip.bottom);
+    }
+    const Deki::Rect area{ std::max<int32_t>(reach.left, 0), std::max<int32_t>(reach.top, 0),
+                           std::min(reach.right, ctx.width), std::min(reach.bottom, ctx.height) };
+    // Out of sight, or large enough for more to be asked of it.
+    if (area.Empty() || AreaOf(area) * kMoveAtLeastPart >= static_cast<int64_t>(ctx.width) * ctx.height)
+    {
+        return false;
+    }
+    const uint32_t drawIndex = m_DrawIndex++;
+    g.areaKnown = true;
+    g.areaRough = false;
+    g.contentKnown = true;
+    g.contentAt = static_cast<int32_t>(record.reuseSlot);
+    g.drawIndex = drawIndex;
+    Deki::Rect cover{};
+    if (!e.stillInside.Empty())
+    {
+        cover = Deki::Rect{ std::max(area.left, x + e.stillInside.left), std::max(area.top, y + e.stillInside.top),
+                            std::min(area.right, x + e.stillInside.right),
+                            std::min(area.bottom, y + e.stillInside.bottom) };
+        if (cover.right - cover.left >= 8 && cover.bottom - cover.top >= 4)
+        {
+            m_Occluders.push_back(Occluder{ cover, drawIndex });
+        }
+        else
+        {
+            cover = Deki::Rect{};
+        }
+    }
+    Fingerprint sig = e.partial;
+    Placed placed;
+    placed.content = sig.Value();
+    placed.x = x;
+    placed.y = y;
+    placed.cover = cover;
+    placed.inFrame = true;
+    Fingerprint onScreen = sig;
+    sig.Add(x - m_ScrollOriginX);
+    sig.Add(y - m_ScrollOriginY);
+    onScreen.Add(x);
+    onScreen.Add(y);
+    NoteDraw(renderer, sig.Value(), area, reach, onScreen.Value(), Deki::Rect{}, drawIndex, &record, &placed);
+    e.stillClipOn = clipOn;
+    e.stillClip = clip;
+    // smaller than the view
+    e.stillCovers = 0;
+    e.stillOccludes = !cover.Empty();
+    e.stillCover = cover;
+    e.stillX = g.screenX;
+    e.stillY = g.screenY;
+    e.stillOriginX = m_ScrollOriginX;
+    e.stillOriginY = m_ScrollOriginY;
+    e.stillArea = area;
+    e.stillReach = reach;
+    e.stillAreaLeft = g.areaLeft;
+    e.stillAreaTop = g.areaTop;
+    e.stillAreaRight = g.areaRight;
+    e.stillAreaBottom = g.areaBottom;
+    e.stillSignature = sig.Value();
+    e.stillScreenSignature = onScreen.Value();
     return true;
 }
 
@@ -2113,6 +2198,31 @@ bool Standard2DRenderer::OpaqueInteriorOf(const QuadBlit::Source& source, Deki::
     }
     rect = Flipped(source, r);
     return found;
+}
+
+bool Standard2DRenderer::PlainPicture(const QuadBlit::Source& source)
+{
+    // Only pixels kept by revision, read once: up to the first other one.
+    SourceFacts* f = FactsOf(source);
+    if (!f || source.bytesPerPixel < 2)
+    {
+        return false;
+    }
+    if (!(f->known & 4))
+    {
+        const size_t bpp = static_cast<size_t>(source.bytesPerPixel);
+        const size_t stride = source.stride > 0 ? static_cast<size_t>(source.stride) : source.width * bpp;
+        bool plain = source.width > 0 && source.height > 0;
+        for (int32_t y = 0; plain && y < source.height; ++y)
+        {
+            const uint8_t* const row = source.pixels + static_cast<size_t>(y) * stride;
+            plain = std::memcmp(row, source.pixels, bpp) == 0 &&
+                    std::memcmp(row, row + bpp, (static_cast<size_t>(source.width) - 1) * bpp) == 0;
+        }
+        f->known |= 4;
+        f->plain = plain;
+    }
+    return f->plain;
 }
 
 bool Standard2DRenderer::VisibleBoundsOf(const QuadBlit::Source& source, Deki::Rect& rect)
@@ -2523,20 +2633,286 @@ void Standard2DRenderer::ForgetRecords()
     m_ScrollOriginY = 0;
     m_Pins.clear();
     m_PinRects.clear();
-    m_Move = MovedPart{};
+    m_Moves.clear();
+    m_MoveRects.clear();
     m_LastOccluders.clear();
 }
 
-bool Standard2DRenderer::MovedBlock(Deki::Rect& dest, int32_t& dx, int32_t& dy) const
+const std::vector<Deki::Rect>& Standard2DRenderer::MovedBlocks(int32_t& dx, int32_t& dy) const
 {
-    if (!m_Move.on)
+    dx = m_MoveX;
+    dy = m_MoveY;
+    return m_MoveRects;
+}
+
+void Standard2DRenderer::ResolveMoves(int32_t viewWidth, int32_t viewHeight, bool clears)
+{
+    const int64_t view = static_cast<int64_t>(viewWidth) * viewHeight;
+    // Which way most moved, by what could carry a block.
+    struct Way
+    {
+        int32_t dx, dy;
+        int64_t area;
+    };
+    constexpr size_t kMostWays = 8;
+    Way ways[kMostWays];
+    size_t count = 0;
+    for (const MoveNote& n : m_MoveNotes)
+    {
+        if (!n.alike || n.cover.Empty() || (n.dx == 0 && n.dy == 0))
+        {
+            continue;
+        }
+        const int64_t area = AreaOf(MovedInto(n.old, n.dx, n.dy, n.cover));
+        if (area * kMoveBlockAtLeastPart < view)
+        {
+            continue;
+        }
+        size_t w = 0;
+        while (w < count && (ways[w].dx != n.dx || ways[w].dy != n.dy))
+        {
+            ++w;
+        }
+        if (w == count)
+        {
+            if (count == kMostWays)
+            {
+                continue;
+            }
+            ways[count++] = Way{ n.dx, n.dy, 0 };
+        }
+        ways[w].area += area;
+    }
+    const Way* most = nullptr;
+    for (size_t w = 0; w < count; ++w)
+    {
+        most = !most || ways[w].area > most->area ? &ways[w] : most;
+    }
+    if (most && most->area * kMoveAtLeastPart >= view)
+    {
+        m_MoveX = most->dx;
+        m_MoveY = most->dy;
+        int64_t together = 0;
+        for (const MoveNote& n : m_MoveNotes)
+        {
+            if (!n.alike || n.cover.Empty() || n.dx != m_MoveX || n.dy != m_MoveY || m_Moves.size() >= kMostMoves)
+            {
+                continue;
+            }
+            const Deki::Rect dest = MovedInto(n.old, n.dx, n.dy, n.cover);
+            // One on a block that moves already moved with it.
+            if (AreaOf(dest) * kMoveBlockAtLeastPart < view ||
+                std::any_of(m_Moves.begin(), m_Moves.end(), [&](const MovedPart& b) { return Holds(b.dest, dest); }))
+            {
+                continue;
+            }
+            together += AreaOf(dest);
+            m_Moves.push_back(MovedPart{ dest, n.drawIndex, n.oldDrawIndex });
+        }
+        if (together * kMoveAtLeastPart < view)
+        {
+            m_Moves.clear();
+        }
+        else if (m_Moves.size() > 1 && clears)
+        {
+            MoveAsOne();
+        }
+    }
+
+    for (const MoveNote& n : m_MoveNotes)
+    {
+        if (MovedAlong(n))
+        {
+            // Only what lies outside the blocks is drawn again: where it was
+            // and no block is (AddNoted takes the blocks out of every old
+            // place), and where it is and was not when its pixels moved with
+            // a block's.
+            Note(n.old, n.oldDrawIndex, true);
+            m_MovePieces.clear();
+            m_MovePieces.push_back(n.area);
+            for (const MovedPart& block : m_Moves)
+            {
+                const Deki::Rect brought = MovedInto(n.old, m_MoveX, m_MoveY, block.dest);
+                if (brought.Empty())
+                {
+                    continue;
+                }
+                m_MoveNext.clear();
+                for (const Deki::Rect& piece : m_MovePieces)
+                {
+                    SubtractRect(piece, brought, m_MoveNext);
+                }
+                m_MovePieces.swap(m_MoveNext);
+                if (!n.cutAlike)
+                {
+                    // A clip that stayed cuts it off here now; the move brings
+                    // what it showed of it before.
+                    m_MoveNext.clear();
+                    SubtractRect(brought, n.area, m_MoveNext);
+                    for (const Deki::Rect& gone : m_MoveNext)
+                    {
+                        m_Changes->Add(gone);
+                    }
+                }
+            }
+            if (!m_MovePieces.empty())
+            {
+                RenderProfiler::AddObjectRedraw(n.renderer, RenderProfiler::Redraw::Changed);
+            }
+            for (const Deki::Rect& piece : m_MovePieces)
+            {
+                Note(piece, n.drawIndex, false);
+            }
+            continue;
+        }
+        if (n.changed)
+        {
+            RenderProfiler::AddObjectRedraw(n.renderer,
+                                            n.met ? RenderProfiler::Redraw::Changed : RenderProfiler::Redraw::New);
+            if (n.met)
+            {
+                Note(n.old, n.oldDrawIndex, true);
+            }
+            Note(n.area, n.drawIndex, false);
+        }
+        else
+        {
+            // Drawn as it was, over a block that moved under it: the move put
+            // the block's old pixels there.
+            bool redrawn = false;
+            for (const MovedPart& block : m_Moves)
+            {
+                const Deki::Rect over = MovedInto(n.area, 0, 0, block.dest);
+                if (!over.Empty() && n.drawIndex > block.drawIndex)
+                {
+                    redrawn = true;
+                    Note(over, n.drawIndex, false);
+                }
+            }
+            if (redrawn)
+            {
+                RenderProfiler::AddObjectRedraw(n.renderer, RenderProfiler::Redraw::Changed);
+            }
+        }
+        // And where the move puts the pixels it had last frame.
+        if (n.met)
+        {
+            AddTaken(n.old, n.oldDrawIndex);
+        }
+    }
+}
+
+bool Standard2DRenderer::MoveAsOne()
+{
+    Deki::Rect box = m_Moves[0].dest;
+    for (const MovedPart& b : m_Moves)
+    {
+        box = Deki::Rect{ std::min(box.left, b.dest.left), std::min(box.top, b.dest.top),
+                          std::max(box.right, b.dest.right), std::max(box.bottom, b.dest.bottom) };
+    }
+    const Deki::Rect from{ box.left - m_MoveX, box.top - m_MoveY, box.right - m_MoveX, box.bottom - m_MoveY };
+    // What it lies on: the last thing of one colour under all of it, here and
+    // where it comes from, that is drawn as it was; or the clear colour.
+    size_t first = 0;
+    int64_t index = -1, oldIndex = -1;
+    for (size_t i = 0; i < m_MoveNotes.size(); ++i)
+    {
+        const MoveNote& n = m_MoveNotes[i];
+        if (n.plain && !n.changed && Holds(n.cover, box) && Holds(n.cover, from))
+        {
+            first = i + 1;
+            index = n.drawIndex;
+            oldIndex = n.oldDrawIndex;
+        }
+    }
+    // What would be drawn again between the blocks, against what lies there:
+    // all of it is, as blocks of their own.
+    int64_t between = AreaOf(box);
+    for (const MovedPart& b : m_Moves)
+    {
+        between -= AreaOf(b.dest);
+    }
+    int64_t again = 0;
+    auto add = [&](const Deki::Rect& r)
+    {
+        if (!r.Empty())
+        {
+            SubtractBlocks(r, m_MovePieces);
+            for (const Deki::Rect& piece : m_MovePieces)
+            {
+                again += AreaOf(piece);
+            }
+        }
+    };
+    for (size_t i = first; i < m_MoveNotes.size() && again <= between; ++i)
+    {
+        const MoveNote& n = m_MoveNotes[i];
+        const Deki::Rect brought = MovedInto(n.old, m_MoveX, m_MoveY, box);
+        const Deki::Rect here = MovedInto(n.area, 0, 0, box);
+        if (MovedAlong(n))
+        {
+            m_MoveSpare.clear();
+            SubtractRect(here, brought, m_MoveSpare);
+            SubtractRect(brought, here, m_MoveSpare);
+            for (const Deki::Rect& r : m_MoveSpare)
+            {
+                add(r);
+            }
+        }
+        else
+        {
+            add(here);
+            add(brought);
+        }
+    }
+    if (again > between)
     {
         return false;
     }
-    dest = m_Move.dest;
-    dx = m_Move.dx;
-    dy = m_Move.dy;
+    m_Moves.clear();
+    m_Moves.push_back(MovedPart{ box, index, oldIndex });
     return true;
+}
+
+void Standard2DRenderer::SubtractBlocks(const Deki::Rect& from, std::vector<Deki::Rect>& out)
+{
+    out.clear();
+    out.push_back(from);
+    for (const MovedPart& block : m_Moves)
+    {
+        m_MoveNext.clear();
+        for (const Deki::Rect& piece : out)
+        {
+            SubtractRect(piece, block.dest, m_MoveNext);
+        }
+        out.swap(m_MoveNext);
+    }
+}
+
+void Standard2DRenderer::DropMoves()
+{
+    // What moved along was taken out of what changed only where a block lies.
+    for (const MovedPart& block : m_Moves)
+    {
+        m_Changes->Add(block.dest);
+    }
+    m_Moves.clear();
+}
+
+void Standard2DRenderer::AddTaken(const Deki::Rect& r, uint32_t oldDrawIndex)
+{
+    if (r.Empty() || oldDrawIndex == kNoOrder)
+    {
+        return;
+    }
+    for (const MovedPart& block : m_Moves)
+    {
+        const Deki::Rect taken = MovedInto(r, m_MoveX, m_MoveY, block.dest);
+        if (!taken.Empty() && oldDrawIndex > block.oldDrawIndex)
+        {
+            m_Changes->Add(taken);
+        }
+    }
 }
 
 void Standard2DRenderer::Note(const Deki::Rect& rect, uint32_t drawIndex, bool old)
@@ -2555,13 +2931,18 @@ void Standard2DRenderer::AddNoted(bool hide)
         // last frame, they are the block's now, and what is drawn under the
         // carrier does not show there.
         m_MovePieces.clear();
-        if (m_Move.on && (noted.old || noted.drawIndex < m_Move.drawIndex))
+        m_MovePieces.push_back(noted.rect);
+        for (const MovedPart& block : m_Moves)
         {
-            SubtractRect(noted.rect, m_Move.dest, m_MovePieces);
-        }
-        else
-        {
-            m_MovePieces.push_back(noted.rect);
+            if (noted.old || noted.drawIndex < block.drawIndex)
+            {
+                m_MoveNext.clear();
+                for (const Deki::Rect& piece : m_MovePieces)
+                {
+                    SubtractRect(piece, block.dest, m_MoveNext);
+                }
+                m_MovePieces.swap(m_MoveNext);
+            }
         }
         for (Deki::Rect r : m_MovePieces)
         {

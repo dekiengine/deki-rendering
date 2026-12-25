@@ -126,6 +126,15 @@ public:
         return false;
     }
 
+    /// MovePixels for `count` blocks that all moved by the same (the rows of a
+    /// list that scrolls), as one first step of the frame: all of them or, when
+    /// it says false, none. They may overlap. The default moves one block and
+    /// no more, so a display that knows only MovePixels gets a list drawn.
+    virtual bool MoveBlocks(const Deki::Rect* dests, int32_t count, int32_t dx, int32_t dy)
+    {
+        return count == 1 && MovePixels(dests[0], dx, dy);
+    }
+
     /// Frames are drawn whole and sent with Present or PresentRegions, not
     /// PresentStrip. Called once rendering is set up, before a scene loads:
     /// a display that sends whole frames through buffers of its own makes them
