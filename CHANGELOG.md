@@ -21,6 +21,8 @@ alongside one that has them.
   today); others get the list drawn as before.
 - **Finding what changed is quicker while things move.** A renderer that is
   where it was but for whole pixels is not measured from its picture again.
+- **A translucent column stretched across is drawn a row at a time**
+  (`Source::stretchWidth`): the light along a card's edge, a soft shadow.
 - A renderer of your own that moves blocks answers `MovedBlocks` (a list) in
   place of `MovedBlock` (one).
 

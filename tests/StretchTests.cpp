@@ -144,3 +144,51 @@ TEST_F(StretchTest, PlacedAndCoveredAsTheWholePicture)
               QuadBlit::CoversRect(strip, 50, 40, 2.5f, 3.0f, 0.0f, 0.5f, 0.5f, 255, 0, 0, kTargetW, kTargetH));
     EXPECT_TRUE(QuadBlit::CoversRect(strip, 60, 45, 3.0f, 4.0f, 0.0f, 0.5f, 0.5f, 255, 0, 0, kTargetW, kTargetH));
 }
+
+// The same for one with an alpha of its own, over a picture of many colours,
+// tinted and faded: long rows and short ones are blended in their own way.
+TEST_F(StretchTest, OneTranslucentColumnDrawsTheWholePicture)
+{
+    constexpr int32_t kHigh = 40;
+    std::vector<uint8_t> strip;
+    for (int32_t y = 0; y < kHigh; y++)
+    {
+        const uint16_t colour = ColourAt(y);
+        strip.push_back(static_cast<uint8_t>(colour));
+        strip.push_back(static_cast<uint8_t>(colour >> 8));
+        strip.push_back(static_cast<uint8_t>(y == 0 ? 0 : y == 1 ? 255 : y * 6));
+    }
+    for (const int32_t wide : { 9, 40, 95, 96, 118 })
+    {
+        std::vector<uint8_t> whole;
+        for (int32_t y = 0; y < kHigh; y++)
+        {
+            for (int32_t x = 0; x < wide; x++)
+            {
+                whole.insert(whole.end(), strip.begin() + y * 3, strip.begin() + y * 3 + 3);
+            }
+        }
+        for (const uint8_t alpha : { 255, 120 })
+        {
+            for (const uint8_t red : { 255, 90 })
+            {
+                const auto draw = [&](const std::vector<uint8_t>& pixels, int32_t width)
+                {
+                    QuadBlit::Source source =
+                        QuadBlit::MakeSource(pixels.data(), width, kHigh, QuadBlit::PixelLayout::RGB565A8());
+                    source.stretchWidth = width == 1 ? wide : 0;
+                    std::vector<uint16_t> target(static_cast<size_t>(kTargetW) * kTargetH);
+                    for (size_t i = 0; i < target.size(); i++)
+                    {
+                        target[i] = static_cast<uint16_t>(i * 40503u >> 3);
+                    }
+                    QuadBlit::Blit(source, reinterpret_cast<uint8_t*>(target.data()), kTargetW, kTargetH,
+                                   Deki::ColorFormat::RGB565, 60, 45, 1.0f, 1.0f, 0.0f, 0.5f, 0.5f, red, 255, 255,
+                                   alpha, false);
+                    return target;
+                };
+                ASSERT_EQ(draw(strip, 1), draw(whole, wide)) << wide << " wide, alpha " << static_cast<int>(alpha);
+            }
+        }
+    }
+}

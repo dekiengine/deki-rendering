@@ -1556,6 +1556,44 @@ TintScaledRows_RGB565A8(const Source& source, uint8_t* target, int32_t targetWid
     }
 }
 
+// One source pixel v at alpha a (not 0) along n pixels of a row: a column
+// stretched across (Source::stretchWidth), the light along a card's edge, a
+// soft shadow under it. A long run is worked out once for each step a
+// channel of the background can have, 64 blends, and looked up from there.
+[[gnu::always_inline]] static inline void TintAlong565(const TintTables& t, uint32_t v, uint32_t a, uint16_t* dp,
+                                                       int32_t n)
+{
+    constexpr int32_t kLong = 96;
+    if (a == 255)
+    {
+        FillRow565(dp, n, static_cast<uint16_t>(t.pr[v >> 11] | t.pg[(v >> 5) & 0x3F] | t.pb[v & 0x1F]));
+        return;
+    }
+    if (n < kLong)
+    {
+        for (int32_t i = 0; i < n; i++)
+        {
+            dp[i] = TintBlend565(t, v, a, dp[i]);
+        }
+        return;
+    }
+    uint16_t r[64], g[64], b[64];
+    for (uint32_t step = 0; step < 64; step++)
+    {
+        const uint32_t five = step & 0x1Fu;
+        const uint32_t out =
+            FromMemory565(TintBlend565(t, v, a, ToMemory565(static_cast<uint16_t>(five << 11 | step << 5 | five))));
+        r[step] = ToMemory565(static_cast<uint16_t>(out & 0xF800u));
+        g[step] = ToMemory565(static_cast<uint16_t>(out & 0x07E0u));
+        b[step] = ToMemory565(static_cast<uint16_t>(out & 0x001Fu));
+    }
+    for (int32_t i = 0; i < n; i++)
+    {
+        const uint32_t bg = FromMemory565(dp[i]);
+        dp[i] = static_cast<uint16_t>(r[bg >> 11] | g[(bg >> 5) & 0x3Fu] | b[bg & 0x1Fu]);
+    }
+}
+
 // RGB565 or RGB565A8 -> RGB565, at any scale, any tint and alpha tint; no key,
 // dither or flips. The scaled pipeline's stepping and TintRows' arithmetic in
 // one tight loop per row: particles drawn straight into the frame take it,
@@ -1580,6 +1618,16 @@ TintScaledRows_RGB565(const Source& source, uint16_t* target16, int32_t targetWi
             static_cast<int32_t>((static_cast<uint32_t>(py - destY) * yStep + ((yStep - 1) >> 1)) >> 16);
         const uint8_t* srcRow = source.pixels + srcY * stride;
         uint16_t* dp = target16 + py * targetWidth + b.startX;
+        if (source.width == 1)
+        {
+            uint32_t a = SourceAlpha ? srcRow[Bpp - 1] : 255u;
+            a = alphaTint ? Div255(a * tintA) : a;
+            if (a != 0)
+            {
+                TintAlong565(t, Load565(srcRow), a, dp, b.endX - b.startX);
+            }
+            continue;
+        }
         uint32_t acc = static_cast<uint32_t>(b.startX - destX) * xStep + ((xStep - 1) >> 1);
         for (int32_t px = b.startX; px < b.endX; px++, dp++)
         {
