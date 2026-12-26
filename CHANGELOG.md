@@ -21,6 +21,9 @@ alongside one that has them.
   today); others get the list drawn as before.
 - **Finding what changed is quicker while things move.** A renderer that is
   where it was but for whole pixels is not measured from its picture again.
+- **The tables a fade is blended with leave internal RAM alone when it is low.**
+  On a board with PSRAM they go there once less than 96 KB is free. They are
+  never given back, and took the memory a WiFi driver needs for its packets.
 - **A translucent column stretched across is drawn a row at a time**
   (`Source::stretchWidth`): the light along a card's edge, a soft shadow.
 - **A popup opens without drawing the page under it again.** Something large

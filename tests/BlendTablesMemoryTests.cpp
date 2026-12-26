@@ -37,6 +37,8 @@ class FullInternalRam : public Deki::IMemoryProvider
 public:
     int internalTables = 0;
     int externalTables = 0;
+    // What it says is free
+    size_t available = 256 * 1024;
 
     bool Initialize() override { return true; }
     void Shutdown() override {}
@@ -62,7 +64,7 @@ public:
 
     void Free([[maybe_unused]] Deki::Memory::Region region, void* ptr) override { std::free(ptr); }
 
-    size_t GetAvailable([[maybe_unused]] Deki::Memory::Region region) const override { return 0; }
+    size_t GetAvailable([[maybe_unused]] Deki::Memory::Region region) const override { return available; }
 };
 
 // Leaves the process with `code` when `ok` is false, saying why.
@@ -115,6 +117,26 @@ void Fade(uint8_t alpha)
     std::exit(0);
 }
 
+// Internal RAM would still serve a table, but a driver needs what is left.
+[[noreturn]] void FadesWithInternalRamLow()
+{
+    FullInternalRam* ram = new FullInternalRam;
+    ram->available = 64 * 1024;
+    Deki::Memory::SetBackend(ram);
+    Check(Deki::Memory::Initialize(), 2, "the memory provider did not start", *ram);
+
+    Fade(100);
+    Fade(150);
+    Check(ram->internalTables == 0, 3, "a table was asked of internal RAM that is low", *ram);
+    Check(ram->externalTables == 2, 4, "the tables did not go to PSRAM", *ram);
+    std::exit(0);
+}
+
+}
+
+TEST(BlendTablesMemory, TablesLeaveInternalRamThatIsLow)
+{
+    EXPECT_EXIT(FadesWithInternalRamLow(), ::testing::ExitedWithCode(0), "");
 }
 
 TEST(BlendTablesMemory, InternalRamIsAskedOnceThenTablesGoToPsram)

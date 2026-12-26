@@ -1050,6 +1050,9 @@ static void CountBlend(const char* what, const char* pixelsOf, uint64_t pixels)
 // drawn once (a particle, a badge) never makes any.
 constexpr uint64_t kBlendTablesFrom = 4096;
 
+// What blend tables leave free in internal RAM on a board with PSRAM.
+constexpr size_t kBlendTablesLeave = 96 * 1024;
+
 // The blend tables for tint (tintR, tintG, tintB) at alpha `a` (not 0 or
 // 255), whose tint tables are `t`, for a blit of `pixels` pixels. Null when
 // not worth making yet for so few, or when there is no memory for them: the
@@ -1097,12 +1100,17 @@ static const BlendTables* BlendTablesFor(const TintTables& t, uint8_t tintR, uin
     const uint32_t i = c.next;
     if (!c.tables[i])
     {
-        // In internal RAM, where the row loops read them fastest. Once it has
+        // In internal RAM, where the row loops read them fastest, while it has
+        // plenty. They are never given back, and a WiFi driver takes its
+        // packets from the same memory: six tables were the 30 KB an ESP32-P4
+        // was short of, and it stayed joined and passed nothing. Once it has
         // had no room for one it is not asked again, and the rest go to PSRAM
         // where there is one: each refusal is logged, and a log line over the
         // serial port costs more than the tables save. Six kilobytes read over
         // and over stay in the cache.
-        if (!c.internalFull)
+        const bool spare = !Deki::Memory::IsExternalAvailable() ||
+                           Deki::Memory::GetAvailableInternal() >= kBlendTablesLeave + sizeof(BlendTables);
+        if (!c.internalFull && spare)
         {
             c.tables[i] =
                 static_cast<BlendTables*>(Deki::Memory::Allocate(sizeof(BlendTables), Deki::Memory::Internal));
