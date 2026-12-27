@@ -204,8 +204,7 @@ struct Source
 
     // Mirror the source when sampling. Tiled's flags map straight onto these:
     // flipD transposes (x<->y, square sources only), then flipH mirrors
-    // horizontally, then flipV vertically. Flipped blits take the generic
-    // per-pixel path. A negative destWidth/destHeight is not a flip: it is
+    // horizontally, then flipV vertically. A negative destWidth/destHeight is not a flip: it is
     // rejected and draws nothing.
     bool flipH = false;
     bool flipV = false;
@@ -270,9 +269,8 @@ inline int32_t DrawnHeight(const Source& source)
     return source.stretchHeight > 0 ? source.stretchHeight : source.height;
 }
 
-/// The scaled-blit cache. A non-rotated blit of a cacheScaled source onto
-/// RGB565, drawn at a size its pixels are not (an icon at twice its size),
-/// is scaled into a copy once it has been drawn at that size in two frames,
+/// The scaled-blit cache. A non-rotated blit of a cacheScaled source, drawn at
+/// a size its pixels are not (an icon at twice its size), is scaled into a copy once it has been drawn at that size in two frames,
 /// and from then on the copy is drawn 1:1: the same pixels, through the 1:1
 /// paths' runs instead of sampling every pixel every frame. Copies live in
 /// external memory within a fixed budget, and one not drawn for a while is
@@ -402,10 +400,14 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
 size_t PackRuns(const uint8_t* pixels, int32_t width, int32_t height, int32_t stride, bool flipH, bool flipV,
                 uint8_t* out, size_t capacity);
 
-/// Draws runs made by PackRuns onto an RGB565 target with their corner at
+/// Draws runs made by PackRuns onto a target with their corner at
 /// (destX, destY): the pixels BlitScaled draws of the picture itself, 1:1,
 /// with the same tint, within the clip. The tint is applied as it is drawn,
 /// so one picture's runs serve every tint.
+void BlitRuns(const uint8_t* runs, int32_t width, int32_t height, uint8_t* target, int32_t targetWidth,
+              int32_t targetHeight, Deki::ColorFormat targetFormat, int32_t destX, int32_t destY, uint8_t tintR = 255,
+              uint8_t tintG = 255, uint8_t tintB = 255, uint8_t tintA = 255);
+/// The same onto an RGB565 target.
 void BlitRuns(const uint8_t* runs, int32_t width, int32_t height, uint8_t* target, int32_t targetWidth,
               int32_t targetHeight, int32_t destX, int32_t destY, uint8_t tintR = 255, uint8_t tintG = 255,
               uint8_t tintB = 255, uint8_t tintA = 255);

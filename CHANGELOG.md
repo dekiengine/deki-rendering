@@ -8,6 +8,20 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Changed
+- **Every picture is drawn fast on every screen.** Only 16-bit screens had
+  fast loops for most pictures; 24-bit and 32-bit ones and see-through layers
+  went a pixel at a time. One set of loops now draws any picture format onto
+  any screen format, at any size, turned, flipped, tinted, faded, keyed or
+  dithered. The pixels are the same as before.
+- **Pictures packed as runs, and scaled pictures kept, work on every screen.**
+  `QuadBlit::BlitRuns` takes the target's format, and `Source::cacheScaled`
+  applies to every target and to RGB888 and RGBA8888 pictures. A picture drawn
+  smaller from a smoothed source is now averaged on these too, as it was on
+  16-bit screens.
+
 ## 0.71.0
 
 ### Changed

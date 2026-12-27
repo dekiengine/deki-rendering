@@ -1179,7 +1179,7 @@ uint8_t RefDiv255(uint32_t x)
     return static_cast<uint8_t>((x + 1 + (x >> 8)) >> 8);
 }
 
-// What CompositePixel does for an RGB565A8 source on an RGB565 target, written
+// What the pixel pipeline does for an RGB565A8 source on an RGB565 target, written
 // out from scratch, so the fast loop is checked against the definition.
 uint16_t RefComposite(uint16_t src, uint8_t a, uint16_t bg, uint8_t tR, uint8_t tG, uint8_t tB, uint8_t tA)
 {

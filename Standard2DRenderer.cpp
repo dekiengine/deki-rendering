@@ -2276,12 +2276,12 @@ bool Standard2DRenderer::BlitUnscaled(const QuadBlit::Source& source, const Rend
         return true;  // nothing in it to draw
     }
     // From its runs, when it has them: none of its transparent pixels read.
-    if (ctx.format == Deki::ColorFormat::RGB565 && !useOrderedDither)
+    if (!useOrderedDither)
     {
         if (const uint8_t* runs = RunsOf(picture))
         {
-            QuadBlit::BlitRuns(runs, picture.width, picture.height, ctx.buffer, ctx.width, ctx.height, left + x,
-                               top + y, tintR, tintG, tintB, tintA);
+            QuadBlit::BlitRuns(runs, picture.width, picture.height, ctx.buffer, ctx.width, ctx.height, ctx.format,
+                               left + x, top + y, tintR, tintG, tintB, tintA);
             return true;
         }
     }

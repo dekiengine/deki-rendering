@@ -72,7 +72,7 @@ void main()
 }
 )";
 
-// QuadBlit's pixel pipeline (CompositePixel) for one destination pixel, with
+// QuadBlit's pixel pipeline for one destination pixel, with
 // the CPU's integer stepping and Div255. The blend itself is the GPU's,
 // premultiplied: the frame keeps 8 bits a channel where the CPU's RGB565A8
 // buffer rounds each write to 565. kBayer is filled in from PixelFormat.h.
