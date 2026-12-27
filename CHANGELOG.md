@@ -8,7 +8,7 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
-## Unreleased
+## 0.71.0
 
 ### Changed
 - **A list that scrolls is moved, not drawn again.** 0.70 moved one solid
