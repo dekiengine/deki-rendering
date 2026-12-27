@@ -84,7 +84,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.70.0</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.71.0</span>
    </div>
    <div id="projectbrief">Deki 包参考</div>
   </td>
@@ -142,7 +142,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>核心渲染管线：相机、渲染系统、标准 2D 渲染器、QuadBlit、渲染通道和排序。</p>
-<p>仓库：<a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 最新版本：0.70.0 · 需要引擎 0.50.0 或更高版本</p>
+<p>仓库：<a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 最新版本：0.71.0 · 需要引擎 0.50.0 或更高版本</p>
 <p>使用 <span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span> 或通过包管理器安装。引擎自身的组件和 C++ API 见 <a href="https://dekiengine.github.io/docs/zh/">Deki 文档</a>。</p>
 <p>在编辑器中显示为 **Rendering**。</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -184,20 +184,22 @@ CameraComponent</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">orthoHeight</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">15</span>  </td><td class="markdownTableBodyNone">0.01 到 100000；单位 m；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">相机从上到下显示的世界范围。每个屏幕都会缩放它以填满自身高度（旁边的 x）。  </td></tr>
 <tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><span class="tt">orthoLeastWidth</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">0</span>  </td><td class="markdownTableBodyNone">0 到 100000；单位 m；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">The least world it shows across. A screen too narrow for that at the Ortho Height shows it all smaller, with more above and below, where it would cut the sides off. So one layout fits screens of other shapes whole. 0: the width only follows the screen.  </td></tr>
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">pixelPerfect</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">false</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">用于像素画。只按整数倍缩放，使每个美术像素在屏幕上大小相同，并让相机和绘制的所有内容都落在整像素上。向下取整：相机显示的范围会比正交高度略多，而小于 1x 的屏幕会被裁剪。  </td></tr>
-<tr class="markdownTableRowOdd">
+<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><span class="tt">pixelGrid</span>  </td><td class="markdownTableBodyNone">enum  </td><td class="markdownTableBodyNone"><span class="tt">"Screen"</span>  </td><td class="markdownTableBodyNone"><span class="tt">Screen</span>, <span class="tt">Art</span>；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">像素完美将相机和绘制的所有内容吸附到哪里。屏幕：整数屏幕像素，因此在放大显示美术的屏幕上移动也很平滑。美术：美术自身的像素，因此不会有东西落在两个像素之间，而在放大的屏幕上会按该大小一步步移动。  </td></tr>
-<tr class="markdownTableRowEven">
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">pixelSnap</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">true</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">将此相机绘制的内容取整到整像素，保持像素画清晰。关闭: 不做取整，因此小步移动也很平滑，带过滤的图片会绘制在像素之间。  </td></tr>
-<tr class="markdownTableRowOdd">
+<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><span class="tt">fieldOfView</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">60</span>  </td><td class="markdownTableBodyNone">10 到 150；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">垂直视野角度。屏幕越宽，两侧看到的越多。60 是常用默认值；越大视野越广，边缘畸变也越明显。  </td></tr>
-<tr class="markdownTableRowEven">
+<tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">nearPlane</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">0.1</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">比此距离更近的内容不会绘制。调大它没有开销，还能提高深度精度，因此在场景允许的范围内尽量设大。  </td></tr>
-<tr class="markdownTableRowOdd">
-<td class="markdownTableBodyNone"><span class="tt">farPlane</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">100</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">比此距离更远的内容不会绘制。  </td></tr>
 <tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone"><span class="tt">clearEveryFrame</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">true</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">每帧开始前清除屏幕。关闭时上一帧会保留在下方：当全屏背景覆盖一切时更快，有时也正好用于制作拖尾效果。  </td></tr>
+<td class="markdownTableBodyNone"><span class="tt">farPlane</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">100</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">比此距离更远的内容不会绘制。  </td></tr>
 <tr class="markdownTableRowOdd">
+<td class="markdownTableBodyNone"><span class="tt">clearEveryFrame</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">true</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">每帧开始前清除屏幕。关闭时上一帧会保留在下方：当全屏背景覆盖一切时更快，有时也正好用于制作拖尾效果。  </td></tr>
+<tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><span class="tt">litUpToSortOrder</span>  </td><td class="markdownTableBodyNone">int32  </td><td class="markdownTableBodyNone"><span class="tt">2147483647</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">光源（Light 组件）照亮此相机绘制的、排序顺序不超过此值的内容；绘制在其上的内容（如 UI）保持自己的颜色。默认照亮所有内容。  </td></tr>
 </table>
 <h2 class="doxsection"><a class="anchor" id="c-light"></a>
@@ -270,14 +272,26 @@ ScreenEffect</h2>
 更新日志</h1>
 <p>更新日志为英文。</p>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.70.0</h2>
+0.71.0</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Changed</h2>
+<ul>
+<li><b>A list that scrolls is moved, not drawn again.</b> 0.70 moved one solid picture that slid (a page). Now every solid picture that moved by the same is moved, each with what lies on it: the tiles or rows of a list. Tiles cut off by the list's own clip move too. On a page of one colour the whole list moves as one block, gaps included, and only what comes into view is drawn; on any other page the gaps are drawn too, and the display has to move several blocks at once (<span class="tt">IScanOrderedDisplay::MoveBlocks</span>, a MIPI-DSI panel today); others get the list drawn as before.</li>
+<li><b>Finding what changed is quicker while things move.</b> A renderer that is where it was but for whole pixels is not measured from its picture again.</li>
+<li><b>The tables a fade is blended with leave internal RAM alone when it is low.</b> On a board with PSRAM they go there once less than 96 KB is free. They are never given back, and took the memory a WiFi driver needs for its packets.</li>
+<li><b>A translucent column stretched across is drawn a row at a time</b> (<span class="tt">Source::stretchWidth</span>): the light along a card's edge, a soft shadow.</li>
+<li><b>A popup opens without drawing the page under it again.</b> Something large that is new on top, see-through or not, is drawn over the frame shown, on a display that can read it back (<span class="tt">IScanOrderedDisplay::ReadShown</span>, a MIPI-DSI panel today). Only where the page changed in the same frame is it drawn too.</li>
+<li>A renderer of your own that moves blocks answers <span class="tt">MovedBlocks</span> (a list) in place of <span class="tt">MovedBlock</span> (one).</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+0.70.0</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
 Added</h2>
 <ul>
 <li><b>A camera can keep a layout whole on a narrower screen</b> (<em>Ortho Least Width</em>): where the width would be cut off at the sides, it is all shown smaller instead. One layout made for 1024x600 then fits 800x480, 480x320 and 320x240. Off (0) by default, so nothing changes by itself.</li>
 <li><b>Pictures with a filter stay smooth when drawn smaller, on a board too.</b> An image set to <em>Bilinear</em> or <em>Trilinear</em> is averaged down to the size it is drawn at, so an icon's thin lines no longer come out broken. It is done once for each size and kept. Images set to <em>Point</em> (pixel art, the default) are drawn as before.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
 Changed</h2>
 <ul>
 <li><b>A page that slides is moved, not drawn again.</b> When a solid picture is drawn as before but some whole pixels away (a sheet sliding over a page), a display that can copy from the frame it shows moves those pixels, and only the edge that comes into view is drawn.</li>
@@ -287,22 +301,15 @@ Changed</h2>
 <li>Filling a row with one colour and drawing turned pictures are faster on 32-bit processors.</li>
 <li><b>What a solid shape hides is not drawn.</b> A filled shape in a solid colour (a card, a panel, a button) now counts as covering what lies behind it, as opaque pictures already did, and is filled instead of read from its mask. A part of the screen wholly under one is not cleared first either. </li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
 Fixed</h2>
 <ul>
 <li><b>A picture drawn smaller stays rough no more.</b> A filtered picture over 64 x 64 is sampled the first frame it has a size and drawn from its averaged copy after; where only what changed is redrawn, nothing drew it a second time while it sat still, so thin lines stayed uneven. It is now drawn once more, a frame later.</li>
 <li><b>An icon could show another icon's picture on the ESP32-P4.</b> The copy the chip's blender reads outlived the scaled picture it was made from, and was drawn for the next one that got the same memory.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-0.60.1</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-Changed</h2>
-<ul>
-<li>Examples and hints show the device at <span class="tt">192.168.1.50</span>, a typical home network address, in place of one from the developer's own network.</li>
-</ul>
 <p>更早的版本：<a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a></p>
 <hr  />
-<p>由包的反射数据生成（引擎 0.70.0）。属性名就是场景文件中使用的键。重命名后会保留别名（<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">兼容性</a>）。 </p>
+<p>由包的反射数据生成（引擎 0.71.0）。属性名就是场景文件中使用的键。重命名后会保留别名（<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">兼容性</a>）。 </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
