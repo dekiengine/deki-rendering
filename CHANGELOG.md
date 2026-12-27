@@ -21,6 +21,12 @@ alongside one that has them.
   applies to every target and to RGB888 and RGBA8888 pictures. A picture drawn
   smaller from a smoothed source is now averaged on these too, as it was on
   16-bit screens.
+- **A chip's blender draws on 24-bit screens too, and in frames drawn on two
+  cores.** Fades on a 24-bit screen go to it, as do large 16-bit pictures,
+  which it converts. Frames recorded and played back on two cores never went
+  to it before, on any screen (`QuadBlit::PlayStrip`). A platform says that its
+  blender draws RGB888 with the last argument of `RegisterRectBlend`, and
+  reads `RectBlend::targetRgb888` and `sourceBytes`.
 
 ## 0.71.0
 

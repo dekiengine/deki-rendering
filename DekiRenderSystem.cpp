@@ -1546,7 +1546,6 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
                                             Deki::IDisplay* display, const Deki::Color& clear,
                                             const DirtyRegion* changes)
 {
-    const QuadBlit::ParallelRowsFn twoCores = QuadBlit::GetParallelRows();
     const size_t bpp = static_cast<size_t>(GetBytesPerPixel(m_ColorFormat));
     const size_t pitch = static_cast<size_t>(m_ScreenWidth) * bpp;
     if (!m_RecordFrame)
@@ -1621,22 +1620,6 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
     // Redrawn in part, only the rows of a strip that changed.
     const int32_t strips = (m_ScreenHeight + m_BandRows - 1) / m_BandRows;
     const size_t stripBytes = pitch * static_cast<size_t>(m_BandRows);
-    struct Halves
-    {
-        const QuadBlit::RecordedFrame* frame;
-        uint8_t* rows;  // the strip's first row, `top`
-        int32_t top;
-        size_t pitch;
-        int32_t first;  // the first row played, on lane 0
-        int32_t left;   // the columns played: all of them, or a strip's part
-        int32_t right;
-    };
-    const QuadBlit::RowsJob play = [](void* context, int32_t startY, int32_t endY)
-    {
-        const Halves* h = static_cast<const Halves*>(context);
-        QuadBlit::PlayRecording(*h->frame, h->rows + static_cast<size_t>(startY - h->top) * h->pitch, startY, endY,
-                                startY == h->first ? 0 : 1, h->left, h->right);
-    };
     bool firstSent = true;
     uint64_t playUs = 0, presentUs = 0;
     for (int32_t s = 0; s < strips; ++s)
@@ -1664,14 +1647,8 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
                 }
                 buffer = m_BandBuffer;
             }
-            Halves halves{ frame, buffer, top, pitch, from, left, right };
             const uint64_t playStart = profiling ? RenderProfiler::Now() : 0;
-            const int32_t split = from + (to - from + 1) / 2;
-            if (to - from < 2 || !twoCores(play, &halves, from, split, to))
-            {
-                QuadBlit::PlayRecording(*frame, buffer + static_cast<size_t>(from - top) * pitch, from, to, 0, left,
-                                        right);
-            }
+            QuadBlit::PlayStrip(*frame, buffer + static_cast<size_t>(from - top) * pitch, from, to, left, right);
             const uint64_t presentStart = profiling ? RenderProfiler::Now() : 0;
             playUs += presentStart - playStart;
             const Deki::Rect send{ left, from, right, to };

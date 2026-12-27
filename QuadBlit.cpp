@@ -148,13 +148,15 @@ RectCopyFn GetRectCopy()
 static RectBlendFn s_RectBlend = nullptr;
 static int32_t s_RectBlendMinPixels = 0;
 static size_t s_BlendCopyBudget = 0;
+static bool s_RectBlendRgb888 = false;
 namespace
 {
 void ClearBlendCopies();
 }
 
-void RegisterRectBlend(RectBlendFn fn, int32_t minPixels, size_t copyBytes)
+void RegisterRectBlend(RectBlendFn fn, int32_t minPixels, size_t copyBytes, bool rgb888)
 {
+    s_RectBlendRgb888 = rgb888;
     s_RectBlend = fn;
     s_RectBlendMinPixels = minPixels;
     s_BlendCopyBudget = fn ? copyBytes : 0;
@@ -1934,6 +1936,8 @@ struct RecordedOp
     ClipRect clip;
     Source source{};
     int32_t x = 0, y = 0, w = 0, h = 0;
+    // its pixels are a copy that lasts as long as the recording
+    bool ownedPixels = false;
     float scaleX = 0.0f, scaleY = 0.0f, rotation = 0.0f, pivotX = 0.0f, pivotY = 0.0f;
     const uint8_t* runs = nullptr;
 };
@@ -2079,8 +2083,9 @@ size_t RecordedCount(const RecordedFrame& frame)
     return frame.ops.size();
 }
 
-void PlayRecording(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int lane, int32_t left,
-                   int32_t right)
+// PlayRecording, of the blits [first, last) only.
+static void PlayOps(const RecordedFrame& frame, size_t first, size_t last, uint8_t* rows, int32_t top, int32_t bottom,
+                    int lane, int32_t left, int32_t right)
 {
     left = std::max<int32_t>(left, 0);
     right = std::min(right, frame.width);
@@ -2104,8 +2109,7 @@ void PlayRecording(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32
         reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(rows) - static_cast<uintptr_t>(top) * pitch);
     PlayState* const before = t_Play;
     t_Play = s_PlayStates[lane];
-    const size_t n = frame.ops.size();
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = first; i < last; i++)
     {
         const int32_t opTop = frame.rows[i * 2], opBottom = frame.rows[i * 2 + 1];
         if (opBottom <= top || opTop >= bottom)
@@ -2152,6 +2156,12 @@ void PlayRecording(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32
     }
     t_PlayClip = nullptr;
     t_Play = before;
+}
+
+void PlayRecording(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int lane, int32_t left,
+                   int32_t right)
+{
+    PlayOps(frame, 0, frame.ops.size(), rows, top, bottom, lane, left, right);
 }
 
 void FlushPlayStats()
@@ -2609,6 +2619,8 @@ struct BlendCopy
     bool alpha = false;
     // src is runs (BlitRuns), not pixels
     bool runs = false;
+    // for an RGB888 target: 24 bits of colour, red first
+    bool rgb888 = false;
     uint8_t tint[3] = { 255, 255, 255 };
     uint32_t firstSeen = 0;
     uint32_t lastUsed = 0;
@@ -2619,9 +2631,17 @@ struct BlendCopy
     uint32_t serial = 0;
 
     // Between the copy's rows: a whole number of 32-bit words, which a
-    // blender's DMA reads rows in. An RGB565 copy of an odd width has a
-    // pixel to spare at the end of each row.
-    int32_t RowBytes() const { return alpha ? w * 4 : ((w + 1) & ~1) * 2; }
+    // blender's DMA reads rows in, and of pixels. An RGB565 copy of an odd
+    // width has a pixel to spare at the end of each row, an RGB888 one up to
+    // three.
+    int32_t RowBytes() const
+    {
+        if (alpha)
+        {
+            return w * 4;
+        }
+        return rgb888 ? ((w + 3) & ~3) * 3 : ((w + 1) & ~1) * 2;
+    }
 };
 
 // A copy is kept half an hour after its last use (at 60 frames a second),
@@ -2700,11 +2720,99 @@ bool DropOldestBlendCopy(bool onlyWithPixels)
     return true;
 }
 
+// MakeBlendCopyRows for an RGB888 target: the picture's colours in the tint, as
+// the pipeline draws them opaque, each with its alpha when it has one.
+void MakeBlendCopyRows888(BlendCopy& e, const Source* s)
+{
+    BlitParams p;
+    p.tintR = e.tint[0];
+    p.tintG = e.tint[1];
+    p.tintB = e.tint[2];
+    p.hasTint = (p.tintR != 255 || p.tintG != 255 || p.tintB != 255);
+    const BlitBounds one{ 0, 0, e.w, 1 };
+    // A row of colours, and before it the picture's row laid out as pixels
+    // without an alpha: a run's, or an RGBA8888 one's.
+    static std::vector<uint8_t> s_Colours;
+    static std::vector<uint8_t> s_Unpacked;
+    if (e.alpha && s_Colours.size() < static_cast<size_t>(e.w) * 3)
+    {
+        s_Colours.resize(static_cast<size_t>(e.w) * 3);
+    }
+    if ((e.runs || e.bpp == 4) && s_Unpacked.size() < static_cast<size_t>(e.w) * 3)
+    {
+        s_Unpacked.resize(static_cast<size_t>(e.w) * 3);
+    }
+    for (; e.rowsMade < e.h && s_BlendCopyLeft > 0; ++e.rowsMade, s_BlendCopyLeft -= e.w)
+    {
+        const int32_t y = e.rowsMade;
+        uint8_t* row = e.pixels + static_cast<size_t>(y) * static_cast<size_t>(e.RowBytes());
+        Source from;
+        if (e.runs)
+        {
+            std::memset(s_Unpacked.data(), 0, static_cast<size_t>(e.w) * 3);
+            const uint8_t* r = e.src + LoadU16(e.src + static_cast<size_t>(y) * 2);
+            for (int32_t x = 0; x < e.w;)
+            {
+                x += r[0];
+                const int32_t copy = r[1];
+                const int32_t blend = r[2];
+                r += 3;
+                uint8_t* to = s_Unpacked.data() + static_cast<size_t>(x) * 3;
+                for (int32_t i = 0; i < copy; ++i, r += 2, to += 3)
+                {
+                    to[0] = r[0];
+                    to[1] = r[1];
+                    to[2] = 255;
+                }
+                std::memcpy(to, r, static_cast<size_t>(blend) * 3);
+                r += static_cast<size_t>(blend) * 3;
+                x += copy + blend;
+            }
+            from = MakeSource(s_Unpacked.data(), e.w, 1, PixelLayout::RGB565A8());
+        }
+        else
+        {
+            from = *s;
+            from.pixels = s->pixels + static_cast<size_t>(y) * static_cast<size_t>(e.stride);
+            from.height = 1;
+            from.stride = e.stride;
+            from.alphaRowSpans = nullptr;
+            from.clearRowSpans = nullptr;
+            from.uniformRuns = nullptr;
+        }
+        const uint8_t* alphas = from.pixels + from.bytesPerPixel - 1;
+        const int32_t alphaStep = from.bytesPerPixel;
+        if (from.bytesPerPixel == 4)
+        {
+            for (int32_t x = 0; x < e.w; ++x)
+            {
+                std::memcpy(s_Unpacked.data() + static_cast<size_t>(x) * 3, from.pixels + static_cast<size_t>(x) * 4, 3);
+            }
+            from = MakeSource(s_Unpacked.data(), e.w, 1, PixelLayout::RGB888());
+        }
+        from.hasAlpha = false;
+        uint8_t* colours = e.alpha ? s_Colours.data() : row;
+        PipelineScaled(from, colours, e.w, Deki::ColorFormat::RGB888, 0, 0, e.w, 1, one, p);
+        for (int32_t x = 0; e.alpha && x < e.w; ++x, colours += 3, row += 4, alphas += alphaStep)
+        {
+            row[0] = colours[0];
+            row[1] = colours[1];
+            row[2] = colours[2];
+            row[3] = *alphas;
+        }
+    }
+}
+
 // Makes more of `e`'s copy, as far as this frame's share goes: the picture's
 // pixels in the tint, as TintRows_RGB565 draws them opaque. `s` is the
 // picture; for runs (BlitRuns) there is none, and e.src is the runs.
 void MakeBlendCopyRows(BlendCopy& e, const Source* s)
 {
+    if (e.rgb888)
+    {
+        MakeBlendCopyRows888(e, s);
+        return;
+    }
     BlitParams p;
     p.tintR = e.tint[0];
     p.tintG = e.tint[1];
@@ -2795,8 +2903,8 @@ void MakeBlendCopyRows(BlendCopy& e, const Source* s)
 bool SameBlendCopy(const BlendCopy& a, const BlendCopy& b)
 {
     return a.src == b.src && a.w == b.w && a.h == b.h && a.stride == b.stride && a.bpp == b.bpp &&
-           a.alpha == b.alpha && a.runs == b.runs && a.tint[0] == b.tint[0] && a.tint[1] == b.tint[1] &&
-           a.tint[2] == b.tint[2];
+           a.alpha == b.alpha && a.runs == b.runs && a.rgb888 == b.rgb888 && a.tint[0] == b.tint[0] &&
+           a.tint[1] == b.tint[1] && a.tint[2] == b.tint[2];
 }
 
 // The entry `key` describes with memory for its copy, others dropped to
@@ -2933,10 +3041,11 @@ size_t BlendCopyEntries()
 // Whether a picture's part `b` at this alpha may go to the platform's
 // blender (RegisterRectBlend) at all: there is one, the part is large
 // enough, and there is something to blend (a fade, or at full strength a
-// picture with an alpha of its own: `sourceAlpha`).
-static bool BlendRectWanted(const BlitBounds& b, uint8_t alpha, bool sourceAlpha)
+// picture with an alpha of its own: `sourceAlpha`) or to `convert`.
+static bool BlendRectWanted(const BlitBounds& b, uint8_t alpha, bool sourceAlpha, bool rgb888, bool convert = false)
 {
-    if (t_Play || !s_RectBlend || alpha == 0 || (alpha == 255 && !sourceAlpha))
+    if ((rgb888 && !s_RectBlendRgb888) || t_Play || !s_RectBlend || alpha == 0 ||
+        (alpha == 255 && !sourceAlpha && !convert))
     {
         return false;
     }
@@ -2955,8 +3064,8 @@ static bool BlendRectWanted(const BlitBounds& b, uint8_t alpha, bool sourceAlpha
     return true;
 }
 
-// Hands the part `b` of a picture the blender reads (`blend.source` and the
-// three fields after it set) to it.
+// Hands the part `b` of a picture the blender reads (its fields of `blend`
+// set) to it.
 static bool BlendRectHandOver(RectBlend& blend, uint16_t* target16, int32_t targetWidth, int32_t targetHeight,
                               int32_t destX, int32_t destY, const BlitBounds& b, uint8_t alpha)
 {
@@ -2979,25 +3088,44 @@ static bool BlendRectHandOver(RectBlend& blend, uint16_t* target16, int32_t targ
     return true;
 }
 
-// A 1:1 RGB565 or RGB565A8 picture at an alpha tint, as one rectangle on the
-// platform's blender (RegisterRectBlend), when there is one, the rectangle is
-// large enough, and the blender can read the picture or a copy of it
-// (BlendCopyFor). False leaves it to TintRows_RGB565.
-static bool BlendRect_RGB565(const Source& source, bool alpha, uint16_t* target16, int32_t targetWidth,
-                             int32_t targetHeight, int32_t destX, int32_t destY, const BlitBounds& b,
-                             const BlitParams& p)
+// An opaque RGB565 picture only converted to RGB888 is worth handing over once
+// its pixels come from slow memory, not from a cache: a picture at least this
+// large, and enough of it at once.
+static constexpr int64_t kConvertPicture = 65536;
+static constexpr int64_t kConvertMinPixels = 4096;
+
+static bool WorthConverting(const Source& s)
 {
-    if (source.uniformRows || source.uniformColumns || !BlendRectWanted(b, p.tintA, alpha))
+    return KindOf(s) == SrcKind::RGB565 && (SourceStride(s) & 3) == 0 && !s.uniformRows && !s.uniformColumns &&
+           static_cast<int64_t>(s.width) * s.height >= kConvertPicture;
+}
+
+// Whether the blender reads a picture's own pixels, drawn in no colour:
+// `alpha` is whether each pixel's is used.
+static bool BlenderReads(const Source& s, bool alpha, bool rgb888)
+{
+    if (!rgb888)
     {
-        return false;
+        return !alpha && s.bytesPerPixel == 2;
     }
-    RectBlend blend;
+    const SrcKind kind = KindOf(s);
+    const int32_t stride = SourceStride(s);
+    return (alpha ? kind == SrcKind::RGBA8888 : kind == SrcKind::RGB565 || kind == SrcKind::RGB888) &&
+           (stride & 3) == 0 && stride % s.bytesPerPixel == 0;
+}
+
+// Fills in the picture's side of `blend`: its own pixels when the blender
+// reads them, else its copy (BlendCopyFor). False when there is none yet.
+static bool PrepareBlend(const Source& source, bool alpha, bool rgb888, const BlitParams& p, RectBlend& blend)
+{
     blend.sourceAlpha = alpha;
     blend.source = source.pixels;
     blend.sourceStrideBytes = SourceStride(source);
     blend.sourceHeight = source.height;
     blend.sourceSerial = 0;
-    if (alpha || p.hasTint || source.bytesPerPixel != 2)
+    blend.targetRgb888 = rgb888;
+    blend.sourceBytes = source.bytesPerPixel;
+    if (p.hasTint || !BlenderReads(source, alpha, rgb888))
     {
         BlendCopy key;
         key.src = source.pixels;
@@ -3006,6 +3134,8 @@ static bool BlendRect_RGB565(const Source& source, bool alpha, uint16_t* target1
         key.stride = blend.sourceStrideBytes;
         key.bpp = source.bytesPerPixel;
         key.alpha = alpha;
+        key.rgb888 = rgb888;
+        blend.sourceBytes = alpha ? 4 : (rgb888 ? 3 : 2);
         key.tint[0] = p.tintR;
         key.tint[1] = p.tintG;
         key.tint[2] = p.tintB;
@@ -3015,38 +3145,209 @@ static bool BlendRect_RGB565(const Source& source, bool alpha, uint16_t* target1
             return false;
         }
     }
-    return BlendRectHandOver(blend, target16, targetWidth, targetHeight, destX, destY, b, p.tintA);
+    return true;
 }
 
-// Runs (BlitRuns) at an alpha tint, from a copy the blender reads. False
-// leaves them to TintRunRows_RGB565.
-static bool BlendRect_Runs(const uint8_t* runs, int32_t width, int32_t height, uint16_t* target16,
-                           int32_t targetWidth, int32_t targetHeight, int32_t destX, int32_t destY,
-                           const BlitBounds& b, const BlitParams& p)
+// PrepareBlend, for runs (BlitRuns): always from a copy.
+static bool PrepareRunsBlend(const uint8_t* runs, int32_t width, int32_t height, bool rgb888, const BlitParams& p,
+                             RectBlend& blend)
 {
-    if (!BlendRectWanted(b, p.tintA, true))
-    {
-        return false;
-    }
     BlendCopy key;
     key.src = runs;
     key.w = width;
     key.h = height;
     key.alpha = true;
     key.runs = true;
+    key.rgb888 = rgb888;
     key.tint[0] = p.tintR;
     key.tint[1] = p.tintG;
     key.tint[2] = p.tintB;
-    RectBlend blend;
     blend.sourceAlpha = true;
     blend.sourceHeight = height;
     blend.sourceSerial = 0;
+    blend.targetRgb888 = rgb888;
+    blend.sourceBytes = 4;
     if (!BlendCopyFor(key, nullptr, blend.source, blend.sourceStrideBytes, &blend.sourceSerial))
     {
         DekiRendering::RenderProfiler::Count("Blends left to the CPU: no copy for the blender yet");
         return false;
     }
-    return BlendRectHandOver(blend, target16, targetWidth, targetHeight, destX, destY, b, p.tintA);
+    return true;
+}
+
+// A 1:1 picture at an alpha tint or with an alpha of its own, onto an RGB565
+// target (from RGB565 or RGB565A8) or, `rgb888`, an RGB888 one (from any
+// colours), as one rectangle on the platform's blender (RegisterRectBlend),
+// when there is one, the rectangle is large enough, and the blender can read
+// the picture or a copy of it (BlendCopyFor). `convert`: an opaque RGB565
+// picture at full strength too (WorthConverting). False leaves it to the CPU.
+static bool BlendRectOf(const Source& source, bool alpha, bool rgb888, uint16_t* target16, int32_t targetWidth,
+                        int32_t targetHeight, int32_t destX, int32_t destY, const BlitBounds& b, const BlitParams& p,
+                        bool convert = false)
+{
+    if (source.uniformRows || source.uniformColumns || !BlendRectWanted(b, p.tintA, alpha, rgb888, convert))
+    {
+        return false;
+    }
+    RectBlend blend;
+    return PrepareBlend(source, alpha, rgb888, p, blend) &&
+           BlendRectHandOver(blend, target16, targetWidth, targetHeight, destX, destY, b, p.tintA);
+}
+
+// Runs (BlitRuns) at an alpha tint, from a copy the blender reads. False
+// leaves them to TintRunRows_RGB565.
+static bool BlendRect_Runs(const uint8_t* runs, int32_t width, int32_t height, bool rgb888, uint16_t* target16,
+                           int32_t targetWidth, int32_t targetHeight, int32_t destX, int32_t destY,
+                           const BlitBounds& b, const BlitParams& p)
+{
+    if (!BlendRectWanted(b, p.tintA, true, rgb888))
+    {
+        return false;
+    }
+    RectBlend blend;
+    return PrepareRunsBlend(runs, width, height, rgb888, p, blend) &&
+           BlendRectHandOver(blend, target16, targetWidth, targetHeight, destX, destY, b, p.tintA);
+}
+
+// The blender's share of a strip played back (PlayStrip): parts of a fade
+// smaller than this are drawn with the rest, since the two cores stop for it.
+static constexpr int64_t kPlayBlendMinPixels = 1024;
+
+// Which way a recorded blit goes to the blender.
+enum class BlenderPart : uint8_t
+{
+    None,
+    Fade,
+    FadeRuns,
+    Convert
+};
+
+static BlenderPart BlenderPartOf(const RecordedOp& op, Deki::ColorFormat format)
+{
+    const bool rgb888 = format == Deki::ColorFormat::RGB888;
+    if (!s_RectBlend || (rgb888 ? !s_RectBlendRgb888 : format != Deki::ColorFormat::RGB565))
+    {
+        return BlenderPart::None;
+    }
+    const bool faded = op.tint[3] != 255;
+    if (op.kind == RecordedOp::Kind::Runs)
+    {
+        return faded ? BlenderPart::FadeRuns : BlenderPart::None;
+    }
+    const Source& s = op.source;
+    if (op.kind != RecordedOp::Kind::Scaled || op.w != s.width || op.h != s.height || s.hasChromaKey ||
+        HasFlips(s) || (op.dither && s.hasAlpha) || s.uniformRows || s.uniformColumns)
+    {
+        return BlenderPart::None;
+    }
+    const SrcKind kind = KindOf(s);
+    if (kind == SrcKind::ALPHA8 || (!rgb888 && kind != SrcKind::RGB565 && kind != SrcKind::RGB565A8))
+    {
+        return BlenderPart::None;
+    }
+    const bool tinted = op.tint[0] != 255 || op.tint[1] != 255 || op.tint[2] != 255;
+    if (faded)
+    {
+        // The blender's copies are known by where the pixels are, and these
+        // are somewhere else each frame.
+        const bool alpha = kind == SrcKind::RGBA8888 || (kind == SrcKind::RGB565A8 && s.hasAlpha);
+        return op.ownedPixels && (tinted || !BlenderReads(s, alpha, rgb888)) ? BlenderPart::None : BlenderPart::Fade;
+    }
+    return rgb888 && !tinted && WorthConverting(s) ? BlenderPart::Convert : BlenderPart::None;
+}
+
+void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int32_t left, int32_t right)
+{
+    left = std::max<int32_t>(left, 0);
+    right = std::min(right, frame.width);
+    if (!rows || top >= bottom || left >= right || t_Play)
+    {
+        return;
+    }
+    struct Part
+    {
+        const RecordedFrame* frame;
+        size_t first, last;
+        uint8_t* rows;
+        int32_t top, left, right;
+        size_t pitch;
+    } part{ &frame, 0, 0, rows, top, left, right,
+            static_cast<size_t>(frame.width) * static_cast<size_t>(FormatBytes(frame.format)) };
+    const RowsJob play = [](void* context, int32_t startY, int32_t endY)
+    {
+        const Part* p = static_cast<const Part*>(context);
+        PlayOps(*p->frame, p->first, p->last, p->rows + static_cast<size_t>(startY - p->top) * p->pitch, startY, endY,
+                startY == p->top ? 0 : 1, p->left, p->right);
+    };
+    // The blits before `last` not drawn yet, on both cores.
+    const auto playUpTo = [&](size_t last)
+    {
+        part.last = last;
+        bool any = false;
+        for (size_t i = part.first; i < last && !any; ++i)
+        {
+            any = frame.rows[i * 2 + 1] > top && frame.rows[i * 2] < bottom;
+        }
+        if (any && (bottom - top < 2 || !s_ParallelRows ||
+                    !s_ParallelRows(play, &part, top, top + (bottom - top + 1) / 2, bottom)))
+        {
+            play(&part, top, bottom);
+        }
+        part.first = last;
+    };
+    const size_t n = frame.ops.size();
+    for (size_t i = 0; s_RectBlend && i < n; ++i)
+    {
+        if (frame.rows[i * 2 + 1] <= top || frame.rows[i * 2] >= bottom)
+        {
+            continue;
+        }
+        const RecordedOp& op = frame.ops[i];
+        const BlenderPart how = BlenderPartOf(op, frame.format);
+        if (how == BlenderPart::None)
+        {
+            continue;
+        }
+        // Its part of the strip, in the strip's own rows.
+        BlitBounds b;
+        b.startX = std::max(std::max(op.x, op.clip.left), left);
+        b.endX = std::min(std::min(op.x + op.w, op.clip.right), right);
+        b.startY = std::max(std::max(op.y, op.clip.top), top) - top;
+        b.endY = std::min(std::min(op.y + op.h, op.clip.bottom), bottom) - top;
+        const int64_t pixels = static_cast<int64_t>(std::max<int32_t>(0, b.endX - b.startX)) * (b.endY - b.startY);
+        if (b.endY <= b.startY || pixels < (how == BlenderPart::Convert ? kConvertMinPixels : kPlayBlendMinPixels))
+        {
+            continue;
+        }
+        BlitParams p;
+        p.hasTint = op.tint[0] != 255 || op.tint[1] != 255 || op.tint[2] != 255;
+        p.hasAlphaTint = op.tint[3] != 255;
+        p.tintR = op.tint[0];
+        p.tintG = op.tint[1];
+        p.tintB = op.tint[2];
+        p.tintA = op.tint[3];
+        uint16_t* const target16 = reinterpret_cast<uint16_t*>(rows);
+        const bool rgb888 = frame.format == Deki::ColorFormat::RGB888;
+        const SrcKind kind = KindOf(op.source);
+        const bool alpha = how == BlenderPart::FadeRuns || kind == SrcKind::RGBA8888 ||
+                           (kind == SrcKind::RGB565A8 && op.source.hasAlpha);
+        RectBlend blend;
+        if (!BlendRectWanted(b, p.tintA, alpha, rgb888, how == BlenderPart::Convert) ||
+            !(how == BlenderPart::FadeRuns ? PrepareRunsBlend(op.runs, op.w, op.h, rgb888, p, blend)
+                                           : PrepareBlend(op.source, alpha, rgb888, p, blend)))
+        {
+            continue;
+        }
+        // What is under it first. Refused, it is drawn with what follows.
+        playUpTo(i);
+        PathScope scope(static_cast<uint64_t>(pixels));
+        if (BlendRectHandOver(blend, target16, frame.width, bottom - top, op.x, op.y - top, b, p.tintA))
+        {
+            scope.path = BlitPath::BlendHardware;
+            part.first = i + 1;
+        }
+    }
+    playUpTo(n);
 }
 
 void NextFrame()
@@ -3241,6 +3542,7 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
         RecordedOp op;
         op.kind = RecordedOp::Kind::Scaled;
         op.source = KeptSource(source);
+        op.ownedPixels = source.ownsPixels;
         op.x = destX;
         op.y = destY;
         op.w = destWidth;
@@ -3302,7 +3604,7 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
             uint16_t* target16 = reinterpret_cast<uint16_t*>(target);
             const bool ownAlpha = kind == SrcKind::RGB565A8 && source.hasAlpha;
             if ((p.hasAlphaTint || ownAlpha) &&
-                BlendRect_RGB565(source, ownAlpha, target16, targetWidth, targetHeight, destX, destY, bounds, p))
+                BlendRectOf(source, ownAlpha, false, target16, targetWidth, targetHeight, destX, destY, bounds, p))
             {
                 scope.path = BlitPath::BlendHardware;
                 return;
@@ -3456,7 +3758,7 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
             }
             if (plain && kind == SrcKind::RGB565A8 && source.hasAlpha)
             {
-                if (BlendRect_RGB565(source, true, target16, targetWidth, targetHeight, destX, destY, bounds, p))
+                if (BlendRectOf(source, true, false, target16, targetWidth, targetHeight, destX, destY, bounds, p))
                 {
                     scope.path = BlitPath::BlendHardware;
                     return;
@@ -3467,6 +3769,23 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
                 return;
             }
         }
+    }
+
+    // 1:1 onto RGB888, faded, in a colour with an alpha of its own, or a large
+    // RGB565 picture as it is: the platform's blender, when it has one that draws there. Not a picture with
+    // an alpha and nothing else, whose clear and opaque pixels the CPU skips
+    // and copies as soon as the ESP32-P4's blends them.
+    const bool blendAlpha = kind == SrcKind::RGBA8888 || (kind == SrcKind::RGB565A8 && source.hasAlpha);
+    const bool convert = plain && WorthConverting(source) &&
+                         static_cast<int64_t>(bounds.endX - bounds.startX) * (bounds.endY - bounds.startY) >=
+                             kConvertMinPixels;
+    if (oneToOne && targetFormat == Deki::ColorFormat::RGB888 && kind != SrcKind::ALPHA8 && !p.hasKey && !p.dither &&
+        !p.flips && (p.hasAlphaTint || (blendAlpha && p.hasTint) || convert) &&
+        BlendRectOf(source, blendAlpha, true, reinterpret_cast<uint16_t*>(target), targetWidth, targetHeight, destX,
+                    destY, bounds, p, convert))
+    {
+        scope.path = BlitPath::BlendHardware;
+        return;
     }
 
     // Everything else: any layout onto any format (BlitPipeline.h).
@@ -3763,17 +4082,19 @@ void BlitRuns(const uint8_t* runs, int32_t width, int32_t height, uint8_t* targe
     tint.tintG = tintG;
     tint.tintB = tintB;
     tint.tintA = tintA;
+    if ((targetFormat == Deki::ColorFormat::RGB565 || targetFormat == Deki::ColorFormat::RGB888) &&
+        BlendRect_Runs(runs, width, height, targetFormat == Deki::ColorFormat::RGB888, target16, targetWidth,
+                       targetHeight, destX, destY, bounds, tint))
+    {
+        scope.path = BlitPath::BlendHardware;
+        return;
+    }
     if (targetFormat != Deki::ColorFormat::RGB565)
     {
         tint.hasTint = tintR != 255 || tintG != 255 || tintB != 255;
         tint.hasAlphaTint = tintA != 255;
         DrawRows(bounds, [&](const BlitBounds& rows)
                  { PipelineRuns(runs, width, target, targetWidth, targetFormat, destX, destY, rows, tint); });
-        return;
-    }
-    if (BlendRect_Runs(runs, width, height, target16, targetWidth, targetHeight, destX, destY, bounds, tint))
-    {
-        scope.path = BlitPath::BlendHardware;
         return;
     }
     if (tintR == 255 && tintG == 255 && tintB == 255 && tintA == 255)

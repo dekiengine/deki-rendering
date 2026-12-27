@@ -363,6 +363,301 @@ TEST_F(RectBlendTest, RunsAreBlendedFromACopy)
     EXPECT_LE(Apart(cpu, drawn), 1);
 }
 
+// --- RGB888 targets -----------------------------------------------------------
+
+namespace
+{
+
+// The blender on an RGB888 target, red first, as is what it blends.
+bool Blend888(const QuadBlit::RectBlend& b)
+{
+    ++g_Calls;
+    g_Last = b;
+    if (!b.targetRgb888)
+    {
+        ADD_FAILURE() << "an RGB565 target";
+        return false;
+    }
+    EXPECT_EQ(b.sourceStrideBytes % 4, 0);
+    EXPECT_EQ(b.sourceStrideBytes % b.sourceBytes, 0);
+    EXPECT_EQ(b.sourceAlpha, b.sourceBytes == 4);
+    for (int32_t y = 0; y < b.height; ++y)
+    {
+        const uint8_t* sp = b.source + static_cast<size_t>(b.sourceY + y) * b.sourceStrideBytes +
+                            static_cast<size_t>(b.sourceX) * b.sourceBytes;
+        uint8_t* dp = reinterpret_cast<uint8_t*>(b.target) + (static_cast<size_t>(b.y + y) * b.targetWidth + b.x) * 3;
+        for (int32_t x = 0; x < b.width; ++x, dp += 3, sp += b.sourceBytes)
+        {
+            uint32_t c[3] = { sp[0], sp[1], sp[2] };
+            if (b.sourceBytes == 2)
+            {
+                uint16_t v;
+                std::memcpy(&v, sp, 2);
+                c[0] = static_cast<uint32_t>(v >> 11) << 3;
+                c[1] = static_cast<uint32_t>((v >> 5) & 0x3F) << 2;
+                c[2] = static_cast<uint32_t>(v & 0x1F) << 3;
+            }
+            const uint32_t a = b.sourceAlpha ? (sp[3] * b.alpha + 127) / 255 : b.alpha;
+            for (int i = 0; i < 3; ++i)
+            {
+                dp[i] = static_cast<uint8_t>((c[i] * a + dp[i] * (255 - a) + 127) / 255);
+            }
+        }
+    }
+    return true;
+}
+
+std::vector<uint8_t> Target888()
+{
+    std::vector<uint8_t> target(static_cast<size_t>(kTW) * kTH * 3);
+    for (size_t i = 0; i < target.size(); ++i)
+    {
+        target[i] = static_cast<uint8_t>(i * 173u + 5u);
+    }
+    return target;
+}
+
+struct Picture888
+{
+    const char* name;
+    QuadBlit::PixelLayout layout;
+    bool alpha;
+};
+const Picture888 kPictures888[] = { { "RGB565", QuadBlit::PixelLayout::RGB565(), false },
+                                    { "RGB565A8", QuadBlit::PixelLayout::RGB565A8(), true },
+                                    { "RGB888", QuadBlit::PixelLayout::RGB888(), false },
+                                    { "RGBA8888", QuadBlit::PixelLayout::RGBA8888(), true } };
+
+std::vector<uint8_t> Draw888(const std::vector<uint8_t>& src, const Picture888& k, int w, int h, int x, int y, Tint t)
+{
+    std::vector<uint8_t> target = Target888();
+    QuadBlit::Source s = QuadBlit::MakeSource(src.data(), w, h, k.layout);
+    QuadBlit::ClearClipStack();
+    QuadBlit::BlitScaled(s, target.data(), kTW, kTH, Deki::ColorFormat::RGB888, x, y, w, h, t.r, t.g, t.b, t.a);
+    return target;
+}
+
+int Apart888(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+    int most = 0;
+    for (size_t i = 0; i < a.size(); ++i)
+    {
+        most = std::max(most, std::abs(a[i] - b[i]));
+    }
+    return most;
+}
+
+}
+
+TEST_F(RectBlendTest, OnAnRgb888TargetEveryPictureIsBlended)
+{
+    if (!TargetIsTheProcessors())
+    {
+        GTEST_SKIP();
+    }
+    for (const Picture888& k : kPictures888)
+    {
+        // A width whose rows are whole words apart in every layout, and one
+        // whose rows are in none but RGBA8888.
+        for (const int w : { 300, 201 })
+        {
+            const int h = 120, bpp = k.layout.bytesPerPixel;
+            std::vector<uint8_t> src(static_cast<size_t>(w) * h * bpp);
+            for (size_t i = 0; i < src.size(); ++i)
+            {
+                src[i] = static_cast<uint8_t>(i * 91u + (i >> 7));
+            }
+            for (const Tint t : { Tint{ 255, 255, 255, 117 }, Tint{ 255, 180, 84, 61 }, Tint{ 255, 255, 255, 255 },
+                                  Tint{ 90, 180, 255, 255 } })
+            {
+                SCOPED_TRACE(testing::Message() << k.name << " " << w << " wide, tint " << int(t.r) << " at " << int(t.a));
+                QuadBlit::RegisterRectBlend(nullptr, 0);
+                const std::vector<uint8_t> cpu = Draw888(src, k, w, h, -15, 30, t);
+                QuadBlit::RegisterRectBlend(&Blend888, 1000, 1 << 20, true);
+                g_Calls = 0;
+                std::vector<uint8_t> drawn;
+                for (int frame = 0; frame < 8 && g_Calls == 0; ++frame)
+                {
+                    drawn = Draw888(src, k, w, h, -15, 30, t);
+                    if (g_Calls == 0)
+                    {
+                        EXPECT_EQ(drawn, cpu) << "frame " << frame;
+                    }
+                    QuadBlit::NextFrame();
+                }
+                const bool blends = t.a != 255 || (k.alpha && t.r != 255);
+                EXPECT_EQ(g_Calls, blends ? 1 : 0);
+                EXPECT_LE(Apart888(cpu, drawn), 2);
+                // From its own pixels when it is plain and the blender reads
+                // them as they are.
+                const bool own = t.g == 255 && bpp * w % 4 == 0 && std::strcmp(k.name, "RGB565A8") != 0;
+                if (blends)
+                {
+                    EXPECT_EQ(g_Last.source == src.data(), own);
+                    EXPECT_EQ(g_Last.sourceSerial == 0, own);
+                    EXPECT_EQ(g_Last.sourceX, 15);
+                }
+            }
+        }
+    }
+}
+
+TEST_F(RectBlendTest, OnAnRgb888TargetRunsAreBlendedFromACopy)
+{
+    if (!TargetIsTheProcessors())
+    {
+        GTEST_SKIP();
+    }
+    const std::vector<uint8_t> src = Picture(120, 90, true);
+    std::vector<uint8_t> runs(static_cast<size_t>(120) * 90 * 5 + 90 * 2 + 16);
+    ASSERT_GT(QuadBlit::PackRuns(src.data(), 120, 90, 120 * 3, false, false, runs.data(), runs.size()), 0u);
+    auto draw = [&runs](Tint t)
+    {
+        std::vector<uint8_t> target = Target888();
+        QuadBlit::ClearClipStack();
+        QuadBlit::BlitRuns(runs.data(), 120, 90, target.data(), kTW, kTH, Deki::ColorFormat::RGB888, 250, -10, t.r, t.g,
+                           t.b, t.a);
+        return target;
+    };
+    const Tint t{ 255, 226, 188, 99 };
+    const std::vector<uint8_t> cpu = draw(t);
+    QuadBlit::RegisterRectBlend(&Blend888, 1000, 1 << 20, true);
+    std::vector<uint8_t> drawn;
+    for (int frame = 0; frame < 6 && g_Calls == 0; ++frame)
+    {
+        drawn = draw(t);
+        QuadBlit::NextFrame();
+    }
+    EXPECT_EQ(g_Calls, 1);
+    EXPECT_LE(Apart888(cpu, drawn), 2);
+}
+
+// A blender that only draws RGB565 is never handed another target, and a
+// picture drawn on both kinds of target has a copy for each.
+TEST_F(RectBlendTest, AnRgb888TargetIsOnlyForABlenderThatDrawsThere)
+{
+    if (!TargetIsTheProcessors())
+    {
+        GTEST_SKIP();
+    }
+    const std::vector<uint8_t> src = Picture(300, 180, false);
+    const Tint warm{ 255, 226, 188, 140 };
+    QuadBlit::RegisterRectBlend(&Blend, 1000, 1 << 20);
+    for (int frame = 0; frame < 6; ++frame)
+    {
+        Draw888(src, kPictures888[0], 300, 180, 3, 4, warm);
+        QuadBlit::NextFrame();
+    }
+    EXPECT_EQ(g_Calls, 0);
+    EXPECT_EQ(QuadBlit::BlendCopyEntries(), 0u);
+
+    QuadBlit::RegisterRectBlend(&Blend888, 1000, 1 << 20, true);
+    Draw888(src, kPictures888[0], 300, 180, 3, 4, warm);
+    EXPECT_EQ(QuadBlit::BlendCopyEntries(), 1u);
+    Draw(src, 300, 180, false, 3, 4, warm);
+    EXPECT_EQ(QuadBlit::BlendCopyEntries(), 2u);
+}
+
+// A strip played back from a recording is drawn by the two cores and the
+// blender in turns: what each draws lands over what came before it.
+TEST_F(RectBlendTest, AStripPlayedBackIsDrawnInOrderByTheCoresAndTheBlender)
+{
+    if (!TargetIsTheProcessors())
+    {
+        GTEST_SKIP();
+    }
+    constexpr int kFW = 320, kFH = 240, kRows = 20;
+    const std::vector<uint8_t> back = Picture(kFW, kFH, false);
+    const std::vector<uint8_t> panel = Picture(300, 100, true);
+    const std::vector<uint8_t> icon = Picture(40, 40, true);
+    std::vector<uint8_t> runs(static_cast<size_t>(120) * 90 * 5 + 90 * 2 + 16);
+    ASSERT_GT(QuadBlit::PackRuns(Picture(120, 90, true).data(), 120, 90, 120 * 3, false, false, runs.data(), runs.size()),
+              0u);
+    static int s_Splits = 0;
+    const QuadBlit::ParallelRowsFn before = QuadBlit::GetParallelRows();
+    for (const Deki::ColorFormat format : { Deki::ColorFormat::RGB565, Deki::ColorFormat::RGB888 })
+    {
+        const bool rgb888 = format == Deki::ColorFormat::RGB888;
+        SCOPED_TRACE(rgb888 ? "RGB888" : "RGB565");
+        const size_t bpp = rgb888 ? 3 : 2;
+        const auto draw = [&](uint8_t* to)
+        {
+            const auto blit = [&](const std::vector<uint8_t>& px, int w, int h, bool alpha, int x, int y, Tint t,
+                                  bool owned = false)
+            {
+                QuadBlit::Source s = QuadBlit::MakeSource(
+                    px.data(), w, h, alpha ? QuadBlit::PixelLayout::RGB565A8() : QuadBlit::PixelLayout::RGB565());
+                s.ownsPixels = owned;
+                QuadBlit::BlitScaled(s, to, kFW, kFH, format, x, y, w, h, t.r, t.g, t.b, t.a);
+            };
+            QuadBlit::ClearClipStack();
+            // A background as it is, things on it, a fade over those, and
+            // more over the fade.
+            blit(back, kFW, kFH, false, 0, 0, Tint{ 255, 255, 255, 255 });
+            blit(icon, 40, 40, true, 30, 60, Tint{ 255, 255, 255, 255 });
+            QuadBlit::PushClipRect(10, 33, 290, 170);
+            blit(panel, 300, 100, true, -7, 51, Tint{ 255, 255, 255, 140 });
+            QuadBlit::PopClipRect();
+            QuadBlit::BlitRuns(runs.data(), 120, 90, to, kFW, kFH, format, 180, 70, 255, 200, 90, 101);
+            blit(icon, 40, 40, true, 60, 80, Tint{ 90, 255, 255, 255 });
+            blit(panel, 300, 100, true, 5, 130, Tint{ 255, 255, 255, 90 }, true);
+        };
+        QuadBlit::RegisterRectBlend(nullptr, 0);
+        std::vector<uint8_t> cpu(static_cast<size_t>(kFW) * kFH * bpp, 0);
+        draw(cpu.data());
+
+        QuadBlit::RegisterRectBlend(rgb888 ? &Blend888 : &Blend, 256, 1 << 20, true);
+        QuadBlit::RegisterParallelRows(
+            [](QuadBlit::RowsJob job, void* context, int32_t startY, int32_t splitY, int32_t endY)
+            {
+                ++s_Splits;
+                // The lower half first: neither may lean on the other.
+                job(context, splitY, endY);
+                job(context, startY, splitY);
+                return true;
+            },
+            256);
+        std::vector<uint8_t> recorded(cpu.size());
+        std::vector<uint8_t> drawn(cpu.size(), 0);
+        for (int frame = 0; frame < 6; ++frame)
+        {
+            QuadBlit::NextFrame();
+            g_Calls = 0;
+            s_Splits = 0;
+            ASSERT_TRUE(QuadBlit::BeginRecording(recorded.data(), kFW, kFH, format));
+            draw(recorded.data());
+            const QuadBlit::RecordedFrame* rec = QuadBlit::EndRecording();
+            ASSERT_NE(rec, nullptr);
+            for (int top = 0; top < kFH; top += kRows)
+            {
+                // In two parts across: the columns asked for only.
+                uint8_t* const rows = drawn.data() + static_cast<size_t>(top) * kFW * bpp;
+                QuadBlit::PlayStrip(*rec, rows, top, top + kRows, 0, 200);
+                QuadBlit::PlayStrip(*rec, rows, top, top + kRows, 200, kFW);
+            }
+            int most = 0;
+            if (rgb888)
+            {
+                most = Apart888(cpu, drawn);
+            }
+            else
+            {
+                std::vector<uint16_t> a(cpu.size() / 2), b(cpu.size() / 2);
+                std::memcpy(a.data(), cpu.data(), cpu.size());
+                std::memcpy(b.data(), drawn.data(), drawn.size());
+                most = Apart(a, b);
+            }
+            EXPECT_LE(most, rgb888 ? 4 : 2) << "frame " << frame;
+        }
+        EXPECT_GT(g_Calls, 10);
+        EXPECT_GT(s_Splits, 10);
+        // The panel and the runs have a copy; the picture that goes away
+        // after the frame has none.
+        EXPECT_EQ(QuadBlit::BlendCopyEntries(), 2u);
+    }
+    QuadBlit::RegisterParallelRows(before, 0);
+}
+
 TEST_F(RectBlendTest, AColourThatChangesEveryFrameGetsNoCopy)
 {
     const std::vector<uint8_t> src = Picture(200, 150, false);

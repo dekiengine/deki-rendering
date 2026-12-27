@@ -669,6 +669,13 @@ size_t RecordedCount(const RecordedFrame& frame);
 /// `rows` is left as it is.
 void PlayRecording(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int lane,
                    int32_t left = 0, int32_t right = INT32_MAX);
+/// Plays rows [top, bottom) back into `rows` as PlayRecording does, on two
+/// cores where the platform splits work (RegisterParallelRows), and with what
+/// its blender is quicker at drawn by that in between (RegisterRectBlend):
+/// large fades, and onto an RGB888 target large RGB565 pictures as they are.
+/// On the frame's own thread.
+void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int32_t left = 0,
+               int32_t right = INT32_MAX);
 /// Adds what the playing back drew to the render profiler's paths. On one
 /// thread, once both lanes are done.
 void FlushPlayStats();
@@ -721,9 +728,14 @@ RectCopyFn GetRectCopy();
 // colour in it, or ARGB8888 (blue in the lowest byte) with its alpha as well.
 // The copy is made a part a frame, the CPU drawing the picture until it is
 // whole, and dropped when the picture has not been faded for a while.
+//
+// A blender registered with `rgb888` is handed RGB888 targets too. There
+// everything is red first in memory: an RGB888 and an RGBA8888 picture are
+// blended from their own pixels, and copies are made in 24-bit colour.
 struct RectBlend
 {
-    // the picture is ARGB8888, four bytes a pixel; RGB565 otherwise
+    // the picture has an alpha a pixel, and is four bytes a pixel: ARGB8888,
+    // or RGBA8888 (red in the lowest byte) for an RGB888 target
     bool sourceAlpha;
     // the picture's first pixel (its whole buffer, not the part drawn)
     const uint8_t* source;
@@ -733,7 +745,7 @@ struct RectBlend
     int32_t sourceHeight;
     // the part drawn starts here in it
     int32_t sourceX, sourceY;
-    // the target's first pixel
+    // the target's first pixel, whichever its format
     uint16_t* target;
     // its width, which is its stride
     int32_t targetWidth;
@@ -743,18 +755,25 @@ struct RectBlend
     int32_t x, y;
     // the part
     int32_t width, height;
-    // 1..255; 255 only with sourceAlpha
+    // 1..255; 255 with sourceAlpha, or for a picture only to be converted to
+    // the target's format
     uint8_t alpha;
     // Not 0: the pixels at `source` are as they were at every other call
     // with this number (a copy QuadBlit made, whole). A blender that must
     // prepare a picture's memory before reading it does so once for each
     // number. 0: they may have changed since the last call.
     uint32_t sourceSerial;
+    // the target is RGB888, red in the lowest byte; RGB565 otherwise
+    bool targetRgb888;
+    // the picture's bytes a pixel: 4 with sourceAlpha, else 2 for RGB565 or,
+    // only for an RGB888 target, 3 for RGB888
+    int32_t sourceBytes;
 };
 using RectBlendFn = bool (*)(const RectBlend& blend);
 
-// Registers the rectangle blend; nullptr clears it.
-void RegisterRectBlend(RectBlendFn fn, int32_t minPixels, size_t copyBytes = 0);
+// Registers the rectangle blend; nullptr clears it. `rgb888`: it draws onto
+// RGB888 targets as well as RGB565 ones.
+void RegisterRectBlend(RectBlendFn fn, int32_t minPixels, size_t copyBytes = 0, bool rgb888 = false);
 
 // What the blender's copies hold, and how many there are. For tests.
 size_t BlendCopyBytes();
