@@ -27,6 +27,8 @@ alongside one that has them.
   to it before, on any screen (`QuadBlit::PlayStrip`). A platform says that its
   blender draws RGB888 with the last argument of `RegisterRectBlend`, and
   reads `RectBlend::targetRgb888` and `sourceBytes`.
+- `DrawView::fullColour` tells content that makes its own pixels whether the
+  frame has 8 bits a colour channel.
 
 ## 0.71.0
 

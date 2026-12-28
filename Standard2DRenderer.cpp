@@ -1131,6 +1131,11 @@ DrawView s_CurrentDrawView;
 float s_LastDrawnPixelsPerMeter = 0.0f;
 }
 
+static bool HasFullColour(Deki::ColorFormat format)
+{
+    return format == Deki::ColorFormat::RGB888 || format == Deki::ColorFormat::ARGB8888;
+}
+
 const DrawView& CurrentDrawView()
 {
     return s_CurrentDrawView;
@@ -1221,7 +1226,7 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
     }
     frameCtx.cam.halfW -= static_cast<float>(frameCtx.viewLeft);
     frameCtx.cam.halfH -= static_cast<float>(frameCtx.viewTop);
-    SetCurrentDrawView({ frameCtx.cam.ppm, viewWidth, viewHeight });
+    SetCurrentDrawView({ frameCtx.cam.ppm, viewWidth, viewHeight, HasFullColour(ctx.format) });
 
     m_SortDepth = 0;
     if (ctx.contentFrame != 0 && ctx.contentFrame == m_PlanFrame)
@@ -1465,7 +1470,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
     frameCtx.clear = nullptr;
     frameCtx.redraw = Deki::Rect{};
     frameCtx.cam = frameCtx.camera->CaptureFrameCamera(viewWidth, viewHeight);
-    SetCurrentDrawView({ frameCtx.cam.ppm, viewWidth, viewHeight });
+    SetCurrentDrawView({ frameCtx.cam.ppm, viewWidth, viewHeight, HasFullColour(ctx.format) });
 
     // Another camera, view or scene moves everything: nothing compares.
     changed.Reset(viewWidth, viewHeight);

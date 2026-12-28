@@ -49,6 +49,9 @@ struct DrawView
     float pixelsPerMeter = 0.0f;
     int32_t width = 0;
     int32_t height = 0;
+    /// The frame has 8 bits a colour channel (RGB888, ARGB8888): content that
+    /// makes its own pixels need not round them to RGB565.
+    bool fullColour = false;
 };
 const DrawView& CurrentDrawView();
 void SetCurrentDrawView(const DrawView& view);
