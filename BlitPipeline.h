@@ -69,7 +69,7 @@ inline DekiPixel::SrcKind KindOf(const Source& s)
     {
         return DekiPixel::SrcKind::RGB888;
     }
-    return DekiPixel::SrcKind::ALPHA8;
+    return s.palette ? DekiPixel::SrcKind::INDEX8 : DekiPixel::SrcKind::ALPHA8;
 }
 
 /// Source rows are `stride` bytes apart. 0 means tightly packed (each row

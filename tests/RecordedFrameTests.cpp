@@ -10,7 +10,9 @@
 #include "PixelFormat.h"
 #include "QuadBlit.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <thread>
@@ -263,4 +265,250 @@ TEST(RecordedFrames, PixelsFreedAfterTheirBlitAreKept)
         PlayInto(*rec, frame, top, 10, 0);
     }
     EXPECT_EQ(frame, expected);
+}
+
+namespace
+{
+// A platform's fetch: the rows are there only once waited for, two buffers
+// taken in turns, each no larger than asked for.
+struct Fetcher
+{
+    std::vector<uint8_t> buffers[2];
+    int next = 0;
+    const uint8_t* src = nullptr;
+    int32_t srcStride = 0, rowBytes = 0, rows = 0;
+    int started = 0, waited = 0;
+    // Brings zeros, which tells what was drawn from them
+    bool blank = false;
+};
+Fetcher s_Fetcher;
+
+bool Fetch(const uint8_t* src, int32_t srcStride, int32_t rowBytes, int32_t rows, QuadBlit::FetchedRows& out)
+{
+    Fetcher& f = s_Fetcher;
+    EXPECT_EQ(f.started, f.waited) << "one at a time";
+    ++f.started;
+    f.src = src;
+    f.srcStride = srcStride;
+    f.rowBytes = rowBytes;
+    f.rows = rows;
+    f.buffers[f.next].assign(static_cast<size_t>(rowBytes + 5) * static_cast<size_t>(rows), 0xA5);
+    out.pixels = f.buffers[f.next].data();
+    out.strideBytes = rowBytes + 5;
+    return true;
+}
+
+void FetchDone()
+{
+    Fetcher& f = s_Fetcher;
+    ++f.waited;
+    for (int32_t y = 0; y < f.rows; ++y)
+    {
+        std::memcpy(&f.buffers[f.next][static_cast<size_t>(y) * static_cast<size_t>(f.rowBytes + 5)],
+                    f.src + static_cast<size_t>(y) * static_cast<size_t>(f.srcStride), static_cast<size_t>(f.rowBytes));
+    }
+    if (f.blank)
+    {
+        std::fill(f.buffers[f.next].begin(), f.buffers[f.next].end(), uint8_t{ 0 });
+    }
+    f.next ^= 1;
+}
+
+// A platform's sharing: rows go to whichever of two threads asks next.
+int s_Shared = 0;
+bool ShareOnThread(QuadBlit::SharedRowsJob job, void (*first)(void*), void* context, int32_t startY, int32_t endY)
+{
+    ++s_Shared;
+    std::atomic<int32_t> next{ startY };
+    const auto draw = [&](int lane)
+    {
+        for (int32_t y = next.fetch_add(3); y < endY; y = next.fetch_add(3))
+        {
+            job(context, lane, y, std::min(y + 3, endY));
+        }
+    };
+    std::thread other(draw, 1);
+    if (first)
+    {
+        first(context);
+    }
+    draw(0);
+    other.join();
+    return true;
+}
+bool ShareNothing(QuadBlit::SharedRowsJob, void (*)(void*), void*, int32_t, int32_t)
+{
+    return false;
+}
+}  // namespace
+
+// A large picture's rows fetched for each strip while the one before is
+// drawn: the same pixels, whether the strips come as announced or not.
+TEST(RecordedFrames, StripsDrawnFromFetchedRowsMatchDrawingThem)
+{
+    constexpr int kWide = 200, kHigh = 150, kPicW = 260, kPicH = 170;
+    const std::vector<uint8_t> picture = Picture(kPicW, kPicH, false, 0x2C51);
+    const auto draw = [&](uint8_t* target)
+    {
+        QuadBlit::ClearClipStack();
+        const QuadBlit::Source s = QuadBlit::MakeSource(picture.data(), kPicW, kPicH, QuadBlit::PixelLayout::RGB565());
+        QuadBlit::BlitScaled(s, target, kWide, kHigh, Deki::ColorFormat::RGB565, -31, -7, kPicW, kPicH);
+        QuadBlit::PushClipRect(20, 11, 150, 140);
+        QuadBlit::BlitScaled(s, target, kWide, kHigh, Deki::ColorFormat::RGB565, 5, 40, kPicW, kPicH);
+        QuadBlit::PopClipRect();
+    };
+    std::vector<uint8_t> expected(static_cast<size_t>(kWide) * kHigh * 2, 0);
+    draw(expected.data());
+
+    std::vector<uint8_t> stand(expected.size(), 0);
+    ASSERT_TRUE(QuadBlit::BeginRecording(stand.data(), kWide, kHigh, Deki::ColorFormat::RGB565));
+    draw(stand.data());
+    const QuadBlit::RecordedFrame* rec = QuadBlit::EndRecording();
+    ASSERT_NE(rec, nullptr);
+
+    s_Fetcher = Fetcher{};
+    QuadBlit::RegisterFetchRows(&Fetch, &FetchDone, 1000);
+    // Drawn here; shared with another core that fetches meanwhile; and with
+    // one that is busy.
+    for (const QuadBlit::SharedRowsFn share : { QuadBlit::SharedRowsFn{}, &ShareOnThread, &ShareNothing })
+    for (const int rows : { 24, 7 })
+    {
+        QuadBlit::RegisterSharedRows(share);
+        s_Shared = 0;
+        for (const bool asAnnounced : { true, false })
+        {
+            const int before = s_Fetcher.started;
+            std::vector<uint8_t> frame(expected.size(), 0x55);
+            std::vector<Deki::Rect> parts;
+            for (int top = 0; top < kHigh; top += rows)
+            {
+                parts.push_back(Deki::Rect{ 0, top, kWide, std::min(kHigh, top + rows) });
+            }
+            QuadBlit::FetchStrip(*rec, parts[0]);
+            for (size_t i = 0; i < parts.size(); ++i)
+            {
+                const Deki::Rect& p = parts[i];
+                const Deki::Rect other{ 3, p.top, 150, p.bottom };
+                const Deki::Rect* next = i + 1 < parts.size() ? (asAnnounced ? &parts[i + 1] : &other) : nullptr;
+                int sent = 0;
+                QuadBlit::PlayStrip(*rec, &frame[static_cast<size_t>(p.top) * kWide * 2], p.top, p.bottom, 0, kWide,
+                                    next, [](void* count) { ++*static_cast<int*>(count); }, &sent);
+                EXPECT_EQ(sent, 1) << "what the caller does meanwhile";
+            }
+            EXPECT_EQ(frame, expected) << "strips of " << rows << (asAnnounced ? "" : ", others than announced");
+            EXPECT_EQ(s_Fetcher.started - before, static_cast<int>(parts.size()));
+            EXPECT_EQ(s_Fetcher.started, s_Fetcher.waited);
+        }
+        EXPECT_EQ(s_Shared > 0, share == &ShareOnThread);
+    }
+    QuadBlit::RegisterSharedRows(nullptr);
+    QuadBlit::RegisterFetchRows(nullptr, nullptr, 0);
+}
+
+// Rows fetched for one blit serve any other that reads the same ones: a part
+// of the picture drawn over it again. One that reads past them, another
+// picture and one scaled read their own.
+TEST(RecordedFrames, FetchedRowsServeEveryBlitThatReadsThem)
+{
+    constexpr int kWide = 120, kHigh = 24, kPicW = 200, kPicH = 60;
+    const std::vector<uint8_t> picture(static_cast<size_t>(kPicW) * kPicH * 2, 0x11);
+    const std::vector<uint8_t> other(static_cast<size_t>(kPicW) * kPicH * 2, 0x22);
+    // A part of `from`, at its (l, t), drawn at (x, y).
+    const auto part = [&](uint8_t* target, const std::vector<uint8_t>& from, int l, int t, int w, int h, int x, int y,
+                          int scale)
+    {
+        QuadBlit::Source s = QuadBlit::MakeSource(from.data() + (static_cast<size_t>(t) * kPicW + l) * 2, w, h,
+                                                  QuadBlit::PixelLayout::RGB565());
+        s.stride = kPicW * 2;
+        QuadBlit::BlitScaled(s, target, kWide, kHigh, Deki::ColorFormat::RGB565, x, y, w * scale, h * scale);
+    };
+    struct Case
+    {
+        const char* name;
+        bool same;
+        int l, t, w, h, x, y, scale;
+        bool fromFetched;
+    };
+    // The picture is drawn from its (40, 10), so (l, t) lies at (l - 40, t - 10).
+    for (const Case& c : { Case{ "the part under it", true, 60, 15, 30, 8, 20, 5, 1, true },
+                           Case{ "from elsewhere in what is shown", true, 60, 15, 30, 8, 50, 9, 1, true },
+                           Case{ "left of what is shown", true, 20, 15, 30, 8, 20, 5, 1, false },
+                           Case{ "below what is shown", true, 60, 30, 30, 8, 20, 5, 1, false },
+                           Case{ "another picture", false, 60, 15, 30, 8, 20, 5, 1, false },
+                           Case{ "twice as large", true, 60, 15, 30, 8, 20, 5, 2, false } })
+    {
+        std::vector<uint8_t> stand(static_cast<size_t>(kWide) * kHigh * 2, 0);
+        ASSERT_TRUE(QuadBlit::BeginRecording(stand.data(), kWide, kHigh, Deki::ColorFormat::RGB565));
+        part(stand.data(), picture, 40, 10, kWide, kHigh, 0, 0, 1);
+        part(stand.data(), c.same ? picture : other, c.l, c.t, c.w, c.h, c.x, c.y, c.scale);
+        const QuadBlit::RecordedFrame* rec = QuadBlit::EndRecording();
+        ASSERT_NE(rec, nullptr);
+        s_Fetcher = Fetcher{};
+        s_Fetcher.blank = true;
+        QuadBlit::RegisterFetchRows(&Fetch, &FetchDone, 1000);
+        std::vector<uint8_t> frame(stand.size(), 0x55);
+        QuadBlit::FetchStrip(*rec, Deki::Rect{ 0, 0, kWide, kHigh });
+        QuadBlit::PlayStrip(*rec, frame.data(), 0, kHigh, 0, kWide, nullptr, nullptr, nullptr);
+        QuadBlit::RegisterFetchRows(nullptr, nullptr, 0);
+        const uint8_t own = c.same ? 0x11 : 0x22;
+        for (int y = 0; y < kHigh; ++y)
+        {
+            for (int x = 0; x < kWide; ++x)
+            {
+                const bool over = x >= c.x && y >= c.y && x < c.x + c.w * c.scale && y < c.y + c.h * c.scale;
+                ASSERT_EQ(frame[(static_cast<size_t>(y) * kWide + x) * 2], over && !c.fromFetched ? own : 0)
+                    << c.name << " at " << x << ", " << y;
+            }
+        }
+    }
+}
+
+// The clear under a large opaque picture is left out where the picture
+// covers it, and only there.
+TEST(RecordedFrames, AClearIsNotDrawnUnderAPictureThatCoversIt)
+{
+    constexpr int kWide = 240, kHigh = 160;
+    const std::vector<uint8_t> opaque = Picture(200, 120, false, 0x2C51);
+    const std::vector<uint8_t> clear = Picture(200, 120, true, 0x1F3B);
+    uint8_t pixel[4] = {};
+    DekiPixel::Store565(pixel, kClear);
+    struct Case
+    {
+        const char* name;
+        bool alpha;
+        int x, y;
+        uint8_t strength;
+        size_t blits;
+    };
+    for (const Case& c : { Case{ "in the middle", false, 20, 20, 255, 5 }, Case{ "at a corner", false, -10, -10, 255, 3 },
+                           Case{ "with alpha", true, 20, 20, 255, 2 }, Case{ "faded", false, 20, 20, 128, 2 } })
+    {
+        const auto draw = [&](uint8_t* target)
+        {
+            const QuadBlit::Source s =
+                QuadBlit::MakeSource(c.alpha ? clear.data() : opaque.data(), 200, 120,
+                                     c.alpha ? QuadBlit::PixelLayout::RGB565A8() : QuadBlit::PixelLayout::RGB565());
+            QuadBlit::BlitScaled(s, target, kWide, kHigh, Deki::ColorFormat::RGB565, c.x, c.y, 200, 120, 255, 255, 255,
+                                 c.strength);
+        };
+        std::vector<uint8_t> expected(static_cast<size_t>(kWide) * kHigh * 2);
+        for (size_t i = 0; i < expected.size(); i += 2)
+        {
+            std::memcpy(&expected[i], pixel, 2);
+        }
+        draw(expected.data());
+        std::vector<uint8_t> stand(expected.size(), 0);
+        ASSERT_TRUE(QuadBlit::BeginRecording(stand.data(), kWide, kHigh, Deki::ColorFormat::RGB565));
+        QuadBlit::RecordFill(0, 0, kWide, kHigh, pixel);
+        draw(stand.data());
+        const QuadBlit::RecordedFrame* rec = QuadBlit::EndRecording();
+        ASSERT_NE(rec, nullptr);
+        EXPECT_EQ(QuadBlit::RecordedCount(*rec), c.blits) << c.name;
+        std::vector<uint8_t> frame(expected.size(), 0x55);
+        for (int top = 0; top < kHigh; top += 16)
+        {
+            QuadBlit::PlayRecording(*rec, &frame[static_cast<size_t>(top) * kWide * 2], top, top + 16, 0);
+        }
+        EXPECT_EQ(frame, expected) << c.name;
+    }
 }

@@ -41,7 +41,13 @@ private:
     bool m_LastClearEveryFrame = true;
     bool m_HaveClearColor = false;
     Deki::Color m_ClearColor;
+    /// The frame strips made, where the display keeps it to be read: null
+    /// but in an editor asked to draw in strips.
+    static const uint8_t* FrameOfStrips();
     const DirtyRegion* m_ClearRects = nullptr;
+    // The clear of a strip drawn across part of it, all that is looked at:
+    // empty for the whole strip.
+    Deki::Rect m_ClearStripPart;
     // What the clear writes: a strip's buffer and size while one is drawn,
     // the frame (m_RenderBuffer) when null.
     uint8_t* m_ClearBuffer = nullptr;
@@ -144,9 +150,11 @@ private:
     // nothing, when it cannot be (something writes the frame other than by
     // blits); the strips are then drawn as before. With `changes`, a frame
     // redrawn in part: only the rows of each strip that changed are drawn
-    // and sent, and strips without changes not at all.
+    // and sent, and strips without changes not at all, and only what lies in
+    // them is recorded. `planned` once FindChanges went over this frame.
     bool DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent* camera, IScanOrderedDisplay* scan,
-                              Deki::IDisplay* display, const Deki::Color& clear, const DirtyRegion* changes);
+                              Deki::IDisplay* display, const Deki::Color& clear, const DirtyRegion* changes,
+                              bool planned);
     // The part of strip rows [top, bottom) that `changes` touches, as one
     // rect: false when it touches none.
     bool ChangedPart(const DirtyRegion& changes, int32_t top, int32_t bottom, Deki::Rect& part) const;
@@ -180,6 +188,19 @@ private:
                     std::vector<Deki::Rect>& parts) const;
     static constexpr int32_t kMaxStripParts = 4;
     std::vector<Deki::Rect> m_StripParts;            // this strip's, reused
+    struct PlayPart
+    {
+        Deki::Rect strip, part;
+    };
+    // A frame's on two cores, reused
+    std::vector<PlayPart> m_PlayParts;
+    // Every part of the frame in the order it is drawn, and the strip it is of.
+    struct FramePart
+    {
+        Deki::Rect strip;
+        Deki::Rect part;
+    };
+    std::vector<FramePart> m_FrameParts;
     mutable std::vector<Deki::Rect> m_PartScratch;   // StripParts' changes in the strip
     mutable std::vector<Deki::Rect> m_PartsScratch2; // PartWorthTwoCores' parts
     uint8_t* m_RecordFrame = nullptr;  // the stand-in frame recorded into, in external memory
@@ -229,7 +250,8 @@ public:
     // tests set it to 0.
     void SetRecordCostPixels(int64_t pixels) { m_RecordCostPixels = pixels; }
     // Whether frames redrawn in part may be drawn on two cores (off by
-    // default; see m_TwoCoresForParts). Whole frames go to two cores where
+    // default; see m_TwoCoresForParts). Setup reads it from the project
+    // (RenderingProjectSettings::changesOnTwoCores). Whole frames go to two cores where
     // the platform has one either way.
     void SetTwoCoresForParts(bool on) { m_TwoCoresForParts = on; }
     void MarkAllDirty() override { m_ForceFull = true; }
@@ -300,7 +322,7 @@ public:
             {
                 return m_LentFrame;
             }
-            return m_WholeFrameHolds ? m_WholeFrame : nullptr;
+            return m_WholeFrameHolds ? m_WholeFrame : FrameOfStrips();
         }
         return m_RenderBuffer;
     }

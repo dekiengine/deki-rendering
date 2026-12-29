@@ -10,7 +10,26 @@ alongside one that has them.
 
 ## Unreleased
 
+### Added
+- **Pictures of 256 colours** (`PixelLayout::Index8`, `Source::palette`): a byte
+  a pixel, a third of the memory of a 24-bit one to keep and to read. Any part
+  of one draws at any size, on every screen format. A chip with a faster way for
+  a row of them registers it (`QuadBlit::RegisterIndexedRow`).
+- **Rows brought to fast memory ahead of the CPU** (`RegisterFetchRows`): while a
+  strip is drawn, a platform's DMA fetches what the next one reads, for every
+  picture that reads it.
+- **Strips shared by two cores as they come free** (`RegisterSharedRows`): one
+  core sends the strip before while the other already draws.
+- **A pass that writes no pixels itself says so** (`RenderPass::DrawsOnlyInBlits`).
+  Where all do, no whole frame is kept in memory for recording: 2.7 MB at
+  1280x720 in 24 bits.
+- `Upscale.h`: pictures drawn as half or a quarter of their pixels and the rest
+  worked out from those, for deki-3d.
+
 ### Changed
+- **A frame redrawn in part records only that part**, from what was found while
+  looking for the changes, so the rest of a full screen costs it nothing.
+- The clear is left out where an opaque picture covers it.
 - **Every picture is drawn fast on every screen.** Only 16-bit screens had
   fast loops for most pictures; 24-bit and 32-bit ones and see-through layers
   went a pixel at a time. One set of loops now draws any picture format onto

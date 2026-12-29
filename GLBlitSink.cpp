@@ -700,6 +700,17 @@ void GLBlitSink::Upload(Texture& texture, const QuadBlit::Source& source)
         {
             SourceRowToRGBA<DekiPixel::SrcKind::RGB888>(row, w, bpp, source.hasAlpha, out);
         }
+        else if (source.palette)
+        {
+            for (int32_t x = 0; x < w; ++x, out += 4)
+            {
+                const uint32_t c = source.palette[row[x]];
+                out[0] = static_cast<uint8_t>(c);
+                out[1] = static_cast<uint8_t>(c >> 8);
+                out[2] = static_cast<uint8_t>(c >> 16);
+                out[3] = 255;
+            }
+        }
         else
         {
             SourceRowToRGBA<DekiPixel::SrcKind::ALPHA8>(row, w, bpp, source.hasAlpha, out);

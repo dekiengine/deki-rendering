@@ -184,20 +184,24 @@ inline void FileToMemory565([[maybe_unused]] uint8_t* data, [[maybe_unused]] siz
 // pixel, whether or not it declares alpha (hasAlpha decides whether byte 2 is
 // read). RGBA8888 is the 4-byte non-565 layout, RGB888 3 bytes, and ALPHA8 a
 // coverage-only byte (a font or icon atlas drawn as a sprite: its colour is
-// the tint, white when untinted).
+// the tint, white when untinted). INDEX8 is a byte that is one of
+// Source::palette's colours; it needs the palette, so ReadSrcPixel, which has
+// only the pixel, does not read it.
 enum class SrcKind
 {
     RGB565,
     RGB565A8,
     RGBA8888,
     RGB888,
-    ALPHA8
+    ALPHA8,
+    INDEX8
 };
 
 template <SrcKind SK>
 inline void ReadSrcPixel(const uint8_t* p, [[maybe_unused]] bool hasAlpha, uint8_t& r, uint8_t& g, uint8_t& b,
                          uint8_t& a)
 {
+    static_assert(SK != SrcKind::INDEX8, "read through the source's palette");
     if constexpr (SK == SrcKind::RGB565 || SK == SrcKind::RGB565A8)
     {
         UnpackRGB565(Load565(p), r, g, b);

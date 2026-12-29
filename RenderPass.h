@@ -106,15 +106,35 @@ public:
         return (HookMask() & (RenderPassHooks::BeginFrame | RenderPassHooks::EndFrame)) == 0;
     }
 
+    /// Whether a frame with this pass can be recorded as blits to be drawn on
+    /// two cores (QuadBlit::BeginRecording). Say no for a pass that writes
+    /// pixels itself every frame: recording the frame would be given up each
+    /// time it was tried, having drawn it for nothing. The default is yes.
+    virtual bool DrawsInBlits([[maybe_unused]] Deki::Scene* scene) const { return true; }
+
+    /// Whether this pass draws `scene` through QuadBlit and nothing else: it
+    /// never reads or writes ctx.buffer itself, not even now and then. While
+    /// every pass says yes, a frame recorded for two cores needs no memory of
+    /// its own (a whole frame's, 2.7 MB at 1280x720 in 24 bits), and its
+    /// ctx.buffer is an address with nothing behind it. The default is no.
+    virtual bool DrawsOnlyInBlits([[maybe_unused]] Deki::Scene* scene) const { return false; }
+
     /// Redrawing only what changed (RenderingProjectSettings::redrawChanges):
     /// whether this pass says where its drawing changed, with AddChanges and
     /// FinishChanges. The default is no: while a pass that cannot say wants
     /// any object, every frame is drawn whole, which is always right, only
-    /// slower. Say yes only for a pass with Execute as its one hook whose
-    /// Execute draws through QuadBlit (or keeps to its clip): a frame drawn in
-    /// parts sets the clip to each part, and the pass's Execute must not write
-    /// outside it.
+    /// slower. Say yes only for a pass with Execute as its one hook (or that
+    /// DrawsParts) whose Execute draws through QuadBlit (or keeps to its
+    /// clip): a frame drawn in parts sets the clip to each part, and the
+    /// pass's Execute must not write outside it.
     virtual bool ReportsChanges() const { return false; }
+
+    /// Redrawing only what changed: whether every hook of this pass keeps to
+    /// RenderContext::redraw, the part of the buffer being drawn (all of it
+    /// when empty). The default is yes for a pass with Execute alone, which
+    /// QuadBlit's clip keeps there, and no for any other: while one says no,
+    /// every frame is drawn whole.
+    virtual bool DrawsParts() const { return (HookMask() & ~static_cast<uint32_t>(RenderPassHooks::Execute)) == 0; }
 
     /// Whether this pass's hooks may write into ctx.buffer other than through
     /// QuadBlit: pixels set by hand, a memcpy, a software rasteriser. Where

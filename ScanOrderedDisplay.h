@@ -73,6 +73,12 @@ public:
     /// (GetStripBuffer). The default is no.
     virtual bool LendsStripBuffers() const { return false; }
 
+    /// Whether GetStripBuffer may be asked for the next strip's buffer while
+    /// the one before is still being drawn, its PresentStrip to come: two are
+    /// then lent at once, and come back in the order they were lent. The
+    /// default is no.
+    virtual bool LendsStripAhead() const { return false; }
+
     /// Whether the display sends only the part of a strip it is told
     /// (ScanStrip::changed), of any width: a strip that changed in part is
     /// then drawn only there. The default is no: a panel sent whole rows of

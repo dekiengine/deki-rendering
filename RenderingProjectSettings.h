@@ -19,7 +19,8 @@ enum class FrameMode : uint8_t
 /// editor's Project Settings panel.
 ///
 /// frameMode and bandRows choose between whole frames and strips
-/// (DekiRenderSystem::Setup); redrawChanges draws only what changed.
+/// (DekiRenderSystem::Setup); redrawChanges draws only what changed,
+/// changesOnTwoCores on both of a board's cores.
 DEKI_CATEGORY("Settings")
 DEKI_SETTINGS_SECTION("Rendering")
 class RenderingProjectSettings : public Deki::Component
@@ -50,6 +51,13 @@ public:
                  "clear, makes every frame whole.")
     DEKI_EXPORT
     bool redrawChanges = false;
+
+    DEKI_TOOLTIP("With redrawing only what changed, draw those parts on two cores where the board has one to spare (an "
+                 "ESP32-P4), as whole frames are: almost twice as fast when a large part of the screen moves. Off by "
+                 "default, since on a panel whose backlight shares the board's power, two cores working in turns can "
+                 "make its brightness flicker. A monitor over HDMI has no such light.")
+    DEKI_EXPORT
+    bool changesOnTwoCores = false;
 };
 
 }  // namespace DekiRendering

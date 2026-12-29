@@ -80,6 +80,8 @@ enum class Layout : uint8_t
     // every pixel at a multiple of four
     RGBA8888Words,
     ALPHA8,
+    // one of the palette's colours
+    INDEX8,
     Count
 };
 
@@ -95,12 +97,35 @@ struct Walk
     int32_t dx = 0, dy = 0;
     // The colour of an alpha-only source's pixels.
     Px colour = kColour;
+    // The colours of an INDEX8 source's pixels.
+    const uint32_t* palette = nullptr;
 };
 
+// What a pixel's bytes do not say: an alpha's colour, or an index's colours.
 template <Layout L>
-[[gnu::always_inline]] inline Px ReadPx(const uint8_t* p, [[maybe_unused]] Px colour)
+using Given = std::conditional_t<L == Layout::INDEX8, const uint32_t*, Px>;
+
+template <Layout L>
+[[gnu::always_inline]] inline Given<L> GivenBy(const Walk& w)
 {
-    if constexpr (L == Layout::RGB565 || L == Layout::RGB565A8 || L == Layout::RGB565A8Opaque)
+    if constexpr (L == Layout::INDEX8)
+    {
+        return w.palette;
+    }
+    else
+    {
+        return w.colour;
+    }
+}
+
+template <Layout L>
+[[gnu::always_inline]] inline Px ReadPx(const uint8_t* p, [[maybe_unused]] Given<L> colour)
+{
+    if constexpr (L == Layout::INDEX8)
+    {
+        return colour[p[0]] | kOpaque;
+    }
+    else if constexpr (L == Layout::RGB565 || L == Layout::RGB565A8 || L == Layout::RGB565A8Opaque)
     {
         uint32_t v;
         if constexpr (L == Layout::RGB565)
@@ -149,7 +174,7 @@ template <Layout L>
 {
     const uint8_t* p = w.at;
     const int32_t inc = w.incX;
-    const Px colour = w.colour;
+    const Given<L> colour = GivenBy<L>(w);
     if constexpr (L == Layout::RGB888 && kLittleEndian)
     {
         if (inc == 3)
@@ -181,7 +206,7 @@ template <Layout L>
 {
     const uint8_t* const at = w.at;
     const int32_t inc = w.incX;
-    const Px colour = w.colour;
+    const Given<L> colour = GivenBy<L>(w);
     const uint32_t step = static_cast<uint32_t>(w.dx);
     uint32_t sx = static_cast<uint32_t>(w.sx);
     for (const Px* const end = out + n; out < end; sx += step)
@@ -196,7 +221,7 @@ template <Layout L>
 {
     const uint8_t* const at = w.at;
     const int32_t incX = w.incX, incY = w.incY;
-    const Px colour = w.colour;
+    const Given<L> colour = GivenBy<L>(w);
     uint32_t sx = static_cast<uint32_t>(w.sx), sy = static_cast<uint32_t>(w.sy);
     const uint32_t dx = static_cast<uint32_t>(w.dx), dy = static_cast<uint32_t>(w.dy);
     for (const Px* const end = out + n; out < end; sx += dx, sy += dy)
@@ -281,7 +306,8 @@ template <Layout L>
 {
     const uint8_t* const from = w.at;
     const int32_t incX = w.incX, incY = w.incY;
-    const Px colour = w.colour, key = s.key;
+    const Given<L> colour = GivenBy<L>(w);
+    const Px key = s.key;
     const bool hasKey = s.hasKey;
     const uint32_t lastX = s.width - 1, lastY = s.height - 1;
     uint32_t sx = static_cast<uint32_t>(w.sx), sy = static_cast<uint32_t>(w.sy);
@@ -353,7 +379,7 @@ constexpr Readers ReadersOf()
 constexpr Readers kReaders[static_cast<size_t>(Layout::Count)] = {
     ReadersOf<Layout::RGB565>(), ReadersOf<Layout::RGB565A8>(), ReadersOf<Layout::RGB565A8Opaque>(),
     ReadersOf<Layout::RGB888>(), ReadersOf<Layout::RGBA8888>(), ReadersOf<Layout::RGBA8888Words>(),
-    ReadersOf<Layout::ALPHA8>(),
+    ReadersOf<Layout::ALPHA8>(), ReadersOf<Layout::INDEX8>(),
 };
 
 Layout LayoutOf(const Source& s)
@@ -364,6 +390,7 @@ Layout LayoutOf(const Source& s)
         case SrcKind::RGB565A8: return s.hasAlpha ? Layout::RGB565A8 : Layout::RGB565A8Opaque;
         case SrcKind::RGB888: return Layout::RGB888;
         case SrcKind::ALPHA8: return Layout::ALPHA8;
+        case SrcKind::INDEX8: return Layout::INDEX8;
         case SrcKind::RGBA8888: break;
     }
     return kLittleEndian && Aligned4(s.pixels) && (SourceStride(s) & 3) == 0 ? Layout::RGBA8888Words : Layout::RGBA8888;
@@ -371,7 +398,8 @@ Layout LayoutOf(const Source& s)
 
 bool HasNoAlpha(Layout l)
 {
-    return l == Layout::RGB565 || l == Layout::RGB565A8Opaque || l == Layout::RGB888;
+    return l == Layout::RGB565 || l == Layout::RGB565A8Opaque || l == Layout::RGB888 ||
+           l == Layout::INDEX8;
 }
 
 // The walk of `s` with its flips. They undo Tiled's order (transpose, then H,
@@ -384,6 +412,7 @@ Walk WalkOf(const Source& s)
     const bool transposed = s.flipD && s.width == s.height;
     Walk w;
     w.at = s.pixels;
+    w.palette = s.palette;
     w.incX = transposed ? stride : bpp;
     w.incY = transposed ? bpp : stride;
     if (s.flipV)
@@ -870,7 +899,7 @@ template <Layout L>
 
 // The source pixel at p as an RGB565 target stores it.
 template <Layout L>
-[[gnu::always_inline]] inline uint16_t StoredAt(const uint8_t* p, [[maybe_unused]] Px colour)
+[[gnu::always_inline]] inline uint16_t StoredAt(const uint8_t* p, [[maybe_unused]] Given<L> colour)
 {
     if constexpr (L == Layout::RGB565)
     {
@@ -895,7 +924,7 @@ template <Layout L>
 // The source pixel at p, opaque, onto the target at d. The same bytes are
 // copied, not taken apart and put together again.
 template <Layout L, ColorFormat F>
-[[gnu::always_inline]] inline void CopyPx(uint8_t* d, const uint8_t* p, Px colour)
+[[gnu::always_inline]] inline void CopyPx(uint8_t* d, const uint8_t* p, [[maybe_unused]] Given<L> colour)
 {
     constexpr bool kFrom565 = L == Layout::RGB565 || L == Layout::RGB565A8;
     if constexpr (L == Layout::RGB565 && F == ColorFormat::RGB565)
@@ -941,13 +970,100 @@ template <Layout L, ColorFormat F>
     }
 }
 
+// RegisterIndexedRow, for rows at least this long: up to 15 pixels go by before
+// one is on 16 bytes.
+IndexedRowFn s_IndexedRow = nullptr;
+constexpr int32_t kIndexedRowPixels = 48;
+
 // Opaque pixels, nothing done to them.
 template <Layout L, ColorFormat F, typename W>
 [[gnu::noinline]] void CopyLoop(uint8_t* d, const Walk& walk, int32_t n)
 {
     W w = WalkAs<W>(walk);
-    const Px colour = walk.colour;
+    const Given<L> colour = GivenBy<L>(walk);
     constexpr bool kSame = L == Layout::RGB888 && F == ColorFormat::RGB888;
+    if constexpr (kLittleEndian && L == Layout::INDEX8 && F == ColorFormat::RGB888 && std::is_same_v<W, StraightWalk>)
+    {
+        // Large pictures are drawn like this out of slow memory: four indexes
+        // in one read, as three words.
+        if (w.inc == 1)
+        {
+            // Whole words of the target, wherever in a word the picture is
+            // then: one that slides is at any of the four places.
+            for (; n > 0 && !Aligned4(d); --n, d += 3)
+            {
+                CopyPx<L, F>(d, w.Next(), colour);
+            }
+            if (s_IndexedRow && n >= kIndexedRowPixels)
+            {
+                for (; (reinterpret_cast<uintptr_t>(d) & 15u) != 0; --n, d += 3)
+                {
+                    CopyPx<L, F>(d, w.Next(), colour);
+                }
+                const int32_t drawn = s_IndexedRow(w.p, colour, d, n);
+                w.p += drawn;
+                d += drawn * 3;
+                n -= drawn;
+            }
+            const uint8_t* p = w.p;
+            // The colour an index names, four bytes each, by where the index
+            // is in the word: one shift and one mask. Their highest byte is 0
+            // (Source::palette), so nothing of it is masked out.
+            const uint8_t* const colours = reinterpret_cast<const uint8_t*>(colour);
+            const auto four = [colours](uint32_t i, uint8_t* to) __attribute__((always_inline))
+            {
+                const uint32_t v0 = LoadWord(colours + ((i << 2) & 0x3FCu));
+                const uint32_t v1 = LoadWord(colours + ((i >> 6) & 0x3FCu));
+                const uint32_t v2 = LoadWord(colours + ((i >> 14) & 0x3FCu));
+                const uint32_t v3 = LoadWord(colours + ((i >> 22) & 0x3FCu));
+                StoreWord(to, v0 | (v1 << 24));
+                StoreWord(to + 4, (v1 >> 8) | (v2 << 16));
+                StoreWord(to + 8, (v2 >> 16) | (v3 << 8));
+            };
+            if (Aligned4(p))
+            {
+                for (; n >= 16; n -= 16, p += 16, d += 48)
+                {
+                    four(LoadWord(p), d);
+                    four(LoadWord(p + 4), d + 12);
+                    four(LoadWord(p + 8), d + 24);
+                    four(LoadWord(p + 12), d + 36);
+                }
+                for (; n >= 4; n -= 4, p += 4, d += 12)
+                {
+                    four(LoadWord(p), d);
+                }
+            }
+            else if (n >= 4)
+            {
+                // Four indexes are the end of one word and the start of the
+                // next, which is read once.
+                const uint32_t past = (reinterpret_cast<uintptr_t>(p) & 3u) * 8u;
+                const uint8_t* at = p - past / 8u;
+                uint32_t before = LoadWord(at);
+                const auto next = [&]() __attribute__((always_inline))
+                {
+                    at += 4;
+                    const uint32_t after = LoadWord(at);
+                    const uint32_t i = (before >> past) | (after << (32u - past));
+                    before = after;
+                    return i;
+                };
+                for (; n >= 16; n -= 16, p += 16, d += 48)
+                {
+                    four(next(), d);
+                    four(next(), d + 12);
+                    four(next(), d + 24);
+                    four(next(), d + 36);
+                }
+                for (; n >= 4; n -= 4, p += 4, d += 12)
+                {
+                    four(next(), d);
+                }
+            }
+            w.p = p;
+        }
+    }
     if constexpr (kLittleEndian && !kSame && kBytes<F> == 3)
     {
         for (; n > 0 && !Aligned4(d); --n, d += 3)
@@ -987,7 +1103,7 @@ template <Layout L, ColorFormat F, typename W>
 [[gnu::noinline]] void BlendLoop(uint8_t* d, const Walk& walk, int32_t n)
 {
     W w = WalkAs<W>(walk);
-    const Px colour = walk.colour;
+    const Given<L> colour = GivenBy<L>(walk);
     for (const uint8_t* const end = d + static_cast<size_t>(n) * kBytes<F>; d != end; d += kBytes<F>)
     {
         const uint8_t* const p = w.Next();
@@ -1081,7 +1197,7 @@ template <Layout L, ColorFormat F, typename W>
 [[gnu::noinline]] void PaintLoop(uint8_t* d, const Walk& walk, int32_t n, const PaintArgs& args, const PaintRows& rows)
 {
     const W first = WalkAs<W>(walk);
-    const Px colour = walk.colour;
+    const Given<L> colour = GivenBy<L>(walk);
     const uint32_t fade = args.tintA;
     // The source colour as it is read, never one a pixel has.
     uint32_t from = ~0u;
@@ -1134,7 +1250,7 @@ template <Layout L, ColorFormat F, typename W>
                 {
                     raw = StoredAt<L>(p, colour);
                 }
-                else if constexpr (L == Layout::RGB888)
+                else if constexpr (L == Layout::RGB888 || L == Layout::INDEX8)
                 {
                     raw = ReadPx<L>(p, colour);
                 }
@@ -1176,7 +1292,7 @@ template <Layout L, ColorFormat F, typename W>
 template <Layout L, ColorFormat F>
 [[gnu::noinline]] void BlendRepeated(uint8_t* d, const Walk& walk, int32_t n)
 {
-    const Px colour = walk.colour;
+    const Given<L> colour = GivenBy<L>(walk);
     const uint32_t step = static_cast<uint32_t>(walk.dx);
     uint32_t sx = static_cast<uint32_t>(walk.sx);
     const uint8_t* const end = d + static_cast<size_t>(n) * kBytes<F>;
@@ -1249,6 +1365,7 @@ const Loops* LoopsOnto(Layout layout)
     static constexpr Loops k888 = LoopsOf<Layout::RGB888, F>();
     static constexpr Loops k8888 = LoopsOf<Layout::RGBA8888Words, F>();
     static constexpr Loops kA8 = LoopsOf<Layout::ALPHA8, F>();
+    static constexpr Loops kI8 = LoopsOf<Layout::INDEX8, F>();
     switch (layout)
     {
         case Layout::RGB565: return &k565;
@@ -1256,6 +1373,7 @@ const Loops* LoopsOnto(Layout layout)
         case Layout::RGB888: return &k888;
         case Layout::RGBA8888Words: return &k8888;
         case Layout::ALPHA8: return &kA8;
+        case Layout::INDEX8: return &kI8;
         default: return nullptr;
     }
 }
@@ -1688,6 +1806,11 @@ void FillPixels(uint8_t* row, int32_t n, const uint8_t* pixel, int32_t bytesPerP
     {
         std::memcpy(row, pixel, bpp);
     }
+}
+
+void RegisterIndexedRow(IndexedRowFn fn)
+{
+    s_IndexedRow = fn;
 }
 
 }  // namespace QuadBlit

@@ -35,6 +35,22 @@ struct DeferredClear
 };
 
 /// Everything a renderer or render pass needs to produce a frame.
+/// The strip, or part of one, drawn after the one a RenderContext is for: a
+/// pass with cores of its own can begin it while this one is finished and
+/// sent. Asking for it takes its buffer from the display, so ask once, when
+/// a core has nothing else left; from any of them, while the hook runs.
+struct NextStrip
+{
+    /// Its buffer, its first row on the screen, its rows, and the part of it
+    /// to draw (RenderContext::redraw). False when there is none. Its frame,
+    /// format, width and clear are this one's.
+    bool (*take)(void* user, uint8_t*& buffer, int32_t& top, int32_t& rows, Deki::Rect& redraw) = nullptr;
+    void* user = nullptr;
+    /// The pass it is for: the first to draw in every strip of the frame, so
+    /// that what it begins there lies on the clear alone.
+    const class RenderPass* pass = nullptr;
+};
+
 struct RenderContext
 {
     CameraComponent* camera;
@@ -92,6 +108,9 @@ struct RenderContext
     // DekiRenderer::OnlyAdds said the rest of this frame goes over them: only
     // that is drawn.
     bool overLast = false;
+    // What is drawn next, or null: for NextStrip::pass alone, in any of its
+    // hooks.
+    const NextStrip* next = nullptr;
 };
 
 /// Base class for renderers. Subclass it for a custom rendering strategy;
@@ -126,6 +145,17 @@ public:
     /// allocates for them. The default is no, so a renderer that knows nothing
     /// of strips is never drawn wrong.
     virtual bool DrawsInStrips([[maybe_unused]] Deki::Scene* scene) const { return false; }
+
+    /// Whether it is worth trying to record `scene`'s frame as blits, to draw
+    /// its strips on two cores (RenderPass::DrawsInBlits). The default is yes:
+    /// a frame that turns out not to be blits alone is drawn one strip at a
+    /// time.
+    virtual bool DrawsInBlits([[maybe_unused]] Deki::Scene* scene) const { return true; }
+
+    /// Whether recording `scene`'s frame never touches the pixels of
+    /// ctx.buffer (RenderPass::DrawsOnlyInBlits), which then need not be
+    /// there. The default is no.
+    virtual bool DrawsOnlyInBlits([[maybe_unused]] Deki::Scene* scene) const { return false; }
 
     /// Whether Render(ctx) is known, before it runs, to write every pixel of
     /// ctx.buffer with opaque content, so whatever the buffer held first never

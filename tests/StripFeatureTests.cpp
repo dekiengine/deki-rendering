@@ -291,10 +291,13 @@ class WatchedRenderer : public Standard2DRenderer
 {
 public:
     mutable std::vector<bool> covers;
+    // Of a frame recorded for two cores, what is
+    mutable Deki::Rect recorded{};
     bool CoversView(const RenderContext& ctx) const override
     {
         const bool c = Standard2DRenderer::CoversView(ctx);
         covers.push_back(c);
+        recorded = ctx.height == kH ? ctx.redraw : recorded;
         return c;
     }
 };
@@ -1197,6 +1200,117 @@ TEST(StripFeatures, TwoCoresDrawWhatOneCoreDraws)
             f.mover->SetY(0.5f - 0.06f * i);
             f.Frame();
             ASSERT_EQ(f.display.frame, f.WholeFrame()) << "part of strip " << partOfStrip << ", frame " << i;
+        }
+    }
+    QuadBlit::RegisterParallelRows(nullptr, 0);
+}
+
+namespace
+{
+// Darkens the frame's first rows by hand once an object is drawn, and says it
+// draws through QuadBlit only, or not.
+class HandPass : public DekiRendering::RenderPass
+{
+public:
+    bool onlyBlits = false;
+    int frames = 0;
+    // Where the frames it was given are: an address with nothing behind it,
+    // or memory.
+    bool sawMemory = false;
+
+    uint32_t HookMask() const override { return DekiRendering::RenderPassHooks::PostExecute; }
+    bool DrawsParts() const override { return true; }
+    bool WritesBuffer() const override { return false; }
+    bool DrawsOnlyInBlits(Deki::Scene*) const override { return onlyBlits; }
+    void PostExecute(Deki::Object*, DekiRendering::RenderContext& ctx) override
+    {
+        ++frames;
+        sawMemory = sawMemory || (ctx.height == kH && reinterpret_cast<uintptr_t>(ctx.buffer) > 4096);
+        if (onlyBlits || ctx.viewTop > 0)
+        {
+            return;
+        }
+        QuadBlit::BeforeWriting(ctx.buffer);
+        std::memset(ctx.buffer, 0x21, static_cast<size_t>(ctx.width) * 2 * 3);
+        QuadBlit::NoteWritten(ctx.buffer);
+    }
+};
+}  // namespace
+
+// A frame recorded has no memory of its own while every pass keeps to blits,
+// and has it for one that writes pixels itself: that frame is given up and
+// drawn a strip at a time, as it would have been.
+TEST(StripFeatures, ARecordedFrameHasMemoryOnlyForAPassThatWritesIt)
+{
+    QuadBlit::RegisterParallelRows(&PairOnThread, INT32_MAX);
+    for (bool onlyBlits : { false, true })
+    {
+        Fixture f(Deki::ColorFormat::RGB565, 8, /*redraw=*/false, /*scan=*/true, ScanOrder::RowsDown);
+        HandPass whole, strips;
+        whole.onlyBlits = strips.onlyBlits = onlyBlits;
+        f.wholeRenderer.AddPass(&whole);
+        f.stripRenderer.AddPass(&strips);
+        g_PairSplits = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            f.mover->SetX(-1.5f + 0.31f * i);
+            f.Frame();
+            EXPECT_EQ(f.display.frame, f.WholeFrame()) << "only blits " << onlyBlits << ", frame " << i;
+        }
+        EXPECT_GT(strips.frames, 0);
+        EXPECT_EQ(strips.sawMemory, !onlyBlits);
+        EXPECT_EQ(g_PairSplits > 0, onlyBlits) << "on two cores";
+    }
+    QuadBlit::RegisterParallelRows(nullptr, 0);
+}
+
+// Redrawn in part, only what lies where something changed is recorded, from
+// what was found while looking for the changes: the rest of a full screen
+// costs that frame nothing.
+TEST(StripFeatures, OnlyWhatIsRedrawnIsRecorded)
+{
+    QuadBlit::RegisterParallelRows(&PairOnThread, INT32_MAX);
+    for (bool partOfStrip : { false, true })
+    {
+        Fixture f(Deki::ColorFormat::RGB565, 8, /*redraw=*/true, /*scan=*/true, ScanOrder::RowsDown);
+        f.display.partOfStrip = partOfStrip;
+        f.strips.SetRecordCostPixels(0);
+        f.strips.SetTwoCoresForParts(true);
+        f.strips.SetPartCostPixels(0);
+        // Those without a revision are drawn again each frame.
+        f.mover->SetActive(false);
+        f.still->SetActive(false);
+        const auto picture = [&](float x, float y, uint32_t seed)
+        {
+            auto* o = new Deki::Object("picture");
+            o->SetX(x);
+            o->SetY(y);
+            auto* p = o->AddComponent<PictureSprite>();
+            p->w = p->h = 6;
+            p->withAlpha = false;
+            p->Make(seed);
+            f.scene.AddObject(o);
+            return o;
+        };
+        picture(-1.5f, -1.2f, 1);
+        picture(1.5f, 1.0f, 2);
+        Deki::Object* const mover = picture(-1.6f, 1.0f, 3);
+        f.Frame();
+        for (int i = 0; i < 6; ++i)
+        {
+            mover->SetX(-1.6f + 0.13f * i);
+            g_PairSplits = 0;
+            f.Frame();
+            EXPECT_EQ(f.display.frame, f.WholeFrame()) << "part of strip " << partOfStrip << ", frame " << i;
+            if (i == 0)
+            {
+                continue;
+            }
+            EXPECT_GT(g_PairSplits, 0) << "on two cores";
+            const Deki::Rect& recorded = f.stripRenderer.recorded;
+            EXPECT_GT(recorded.Height(), 0);
+            EXPECT_LT(recorded.Height(), kH / 2) << "the rows of the one that moved";
+            EXPECT_EQ(recorded.Width() < kW / 2, partOfStrip) << "and its columns, where parts of rows are taken";
         }
     }
     QuadBlit::RegisterParallelRows(nullptr, 0);

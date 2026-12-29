@@ -44,6 +44,12 @@ Rgba Read(const QuadBlit::Source& s, int32_t x, int32_t y)
         case SrcKind::RGBA8888: DekiPixel::ReadSrcPixel<SrcKind::RGBA8888>(p, s.hasAlpha, c.r, c.g, c.b, c.a); break;
         case SrcKind::RGB888: DekiPixel::ReadSrcPixel<SrcKind::RGB888>(p, s.hasAlpha, c.r, c.g, c.b, c.a); break;
         case SrcKind::ALPHA8: DekiPixel::ReadSrcPixel<SrcKind::ALPHA8>(p, s.hasAlpha, c.r, c.g, c.b, c.a); break;
+        case SrcKind::INDEX8:
+        {
+            const uint32_t v = s.palette[p[0]];
+            c = { static_cast<uint8_t>(v), static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v >> 16), 255 };
+            break;
+        }
     }
     return c;
 }
@@ -133,6 +139,7 @@ const Layout kLayouts[] = {
     { "RGB888", QuadBlit::PixelLayout::RGB888() },
     { "RGBA8888", QuadBlit::PixelLayout::RGBA8888() },
     { "ALPHA8", QuadBlit::PixelLayout::Alpha8() },
+    { "INDEX8", QuadBlit::PixelLayout::Index8() },
 };
 const ColorFormat kFormats[] = { ColorFormat::RGB565, ColorFormat::RGB888, ColorFormat::ARGB8888,
                                  ColorFormat::RGB565A8 };
@@ -163,6 +170,21 @@ public:
 private:
     std::mt19937 m_Engine;
 };
+
+// Colours far apart.
+const uint32_t* Palette()
+{
+    static const std::vector<uint32_t> s_Colours = []
+    {
+        std::vector<uint32_t> colours(256);
+        for (uint32_t i = 0; i < 256; ++i)
+        {
+            colours[i] = (i * 2654435761u) & 0x00FFFFFFu;
+        }
+        return colours;
+    }();
+    return s_Colours.data();
+}
 
 Picture MakePicture(Random& random, const Layout& layout, int32_t w, int32_t h)
 {
@@ -206,6 +228,7 @@ Picture MakePicture(Random& random, const Layout& layout, int32_t w, int32_t h)
     QuadBlit::Source& s = out.source;
     s = QuadBlit::MakeSource(out.bytes.data() + shift, w, h, layout.layout);
     s.stride = evenStride;
+    s.palette = bpp == 1 && !alpha ? Palette() : nullptr;
     s.uniformRows = sameRows && random.OneIn(2);
     s.uniformColumns = sameColumns && random.OneIn(2);
     if (s.uniformRows && bpp == 2 && random.OneIn(2))
@@ -528,7 +551,7 @@ TEST_P(BlitPipelineTest, RunsMatchThePictureTheyWereMadeOf)
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    EveryPair, BlitPipelineTest, ::testing::Combine(::testing::Range(0, 6), ::testing::Range(0, 4)),
+    EveryPair, BlitPipelineTest, ::testing::Combine(::testing::Range(0, static_cast<int>(std::size(kLayouts))), ::testing::Range(0, 4)),
     [](const ::testing::TestParamInfo<std::tuple<int, int>>& info)
     { return std::string(kLayouts[std::get<0>(info.param)].name) + "Onto" + kFormatNames[std::get<1>(info.param)]; });
 

@@ -91,6 +91,24 @@ bool Standard2DRenderer::DrawsInStrips(Deki::Scene* scene) const
     return true;
 }
 
+bool Standard2DRenderer::DrawsInBlits(Deki::Scene* scene) const
+{
+    for (const RenderPass* pass : m_Passes)
+    {
+        if (!pass->DrawsInBlits(scene))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Standard2DRenderer::DrawsOnlyInBlits(Deki::Scene* scene) const
+{
+    return std::all_of(m_Passes.begin(), m_Passes.end(),
+                       [&](const RenderPass* pass) { return pass->DrawsOnlyInBlits(scene); });
+}
+
 bool Standard2DRenderer::CoversView(const RenderContext& ctx) const
 {
     // A later strip replays what the first recorded, cover included. The
@@ -759,7 +777,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                 // every frame.
                 if (tintA == 255 && drawScaleX == 1.0f && drawScaleY == 1.0f && wt.rotation == 0.0f &&
                     !useOrderedDither && !area.Empty() && ctx.buffer == m_FrameBuffer &&
-                    (source.bytesPerPixel > 1 || source.alphaRowSpans))
+                    (!QuadBlit::IsAlphaOnly(source) || source.alphaRowSpans))
                 {
                     Deki::Rect inside;
                     int32_t blitL = 0, blitT = 0, blitR = 0, blitB = 0;
@@ -800,6 +818,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                         version = ++m_AlwaysChanged;
                     }
                     sig.Add(source.pixels);
+                    sig.Add(source.palette);
                     sig.Add(source.width);
                     sig.Add(source.height);
                     sig.Add(source.stride);
@@ -894,7 +913,7 @@ void Standard2DRenderer::ExecuteBuiltins(const SortItem& item, RenderContext& ct
                     !useOrderedDither &&
                     AreaOf(area) * kMoveAtLeastPart >= static_cast<int64_t>(ctx.width) * ctx.height)
                 {
-                    if (source.bytesPerPixel == 1)
+                    if (QuadBlit::IsAlphaOnly(source))
                     {
                         placed.plain = !occluder.Empty();
                     }
@@ -1155,6 +1174,50 @@ float LastDrawnPixelsPerMeter()
     return s_LastDrawnPixelsPerMeter;
 }
 
+const Standard2DRenderer::PlanEntry* Standard2DRenderer::FirstDrawn(uint32_t from, uint32_t count) const
+{
+    // An object, then its children, then the next.
+    for (uint32_t i = from; i < from + count && i < m_Plan.size(); ++i)
+    {
+        const PlanEntry& entry = m_Plan[i];
+        const BuiltinGeometry& g = entry.geo;
+        // A renderer with nothing of its own (a mesh, a tilemap: a pass draws
+        // it) says so in its content.
+        const bool nothing = !entry.item.renderer ||
+                             (g.areaKnown && !g.areaRough && g.areaRight <= g.areaLeft) ||
+                             (g.contentKnown && !ContentOf(g).hasContent);
+        if (!nothing || entry.execPasses != 0)
+        {
+            return nothing ? &entry : nullptr;
+        }
+        if (entry.childCount > 0)
+        {
+            return FirstDrawn(entry.firstChild, entry.childCount);
+        }
+    }
+    return nullptr;
+}
+
+const RenderPass* Standard2DRenderer::FirstToDraw() const
+{
+    if (m_Lighting.On() || m_SinkFrame || m_ExecPasses.size() > 32)
+    {
+        return nullptr;
+    }
+    const PlanEntry* const entry = FirstDrawn(0, m_PlanRoots);
+    const RenderPass* first = nullptr;
+    for (size_t i = 0; entry && !first && i < m_ExecPasses.size(); ++i)
+    {
+        first = entry->execPasses & (1u << i) ? m_ExecPasses[i] : nullptr;
+    }
+    // Another pass's hook before an object may draw as well.
+    for (const RenderPass* pass : m_PrePasses)
+    {
+        first = pass == first ? first : nullptr;
+    }
+    return first;
+}
+
 void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
 {
     DEKI_PROFILE_SCOPE_C("rendering", "Standard2DRenderer::Render");
@@ -1204,6 +1267,7 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
     // pass only for an object it wants.
     RenderContext frameCtx = ctx;
     frameCtx.clear = nullptr;
+    frameCtx.next = nullptr;
     RunClearFor(m_BeginPasses);
     for (RenderPass* pass : m_BeginPasses)
     {
@@ -1228,11 +1292,25 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
     frameCtx.cam.halfH -= static_cast<float>(frameCtx.viewTop);
     SetCurrentDrawView({ frameCtx.cam.ppm, viewWidth, viewHeight, HasFullColour(ctx.format) });
 
+    // The strip after this one, for the pass that may begin it.
+    NextStrip next;
+    auto giveNext = [this, &ctx, &frameCtx, &next]()
+    {
+        if (!ctx.next)
+        {
+            return;
+        }
+        next = *ctx.next;
+        next.pass = FirstToDraw();
+        frameCtx.next = next.pass ? &next : nullptr;
+    };
+
     m_SortDepth = 0;
     if (ctx.contentFrame != 0 && ctx.contentFrame == m_PlanFrame)
     {
         // A later strip of the frame: the order and geometry are recorded.
         m_PlanMode = PlanMode::Replaying;
+        giveNext();
         if (m_PlanAreas.size() != m_Plan.size())
         {
             FindPlanAreas();
@@ -1338,6 +1416,8 @@ void Standard2DRenderer::Render(Deki::Scene* scene, const RenderContext& ctx)
     }
 
     // Post-frame composites (e.g. screen-space overlays).
+    // In the frame's first strip the plan is whole only now.
+    giveNext();
     for (auto it = m_EndPasses.rbegin(); it != m_EndPasses.rend(); ++it)
     {
         (*it)->EndFrame(frameCtx);
@@ -1438,7 +1518,7 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
 {
     // The frames it is asked about are drawn by replaying its walk, which
     // needs a frame id; and a pass with hooks other than Execute may draw
-    // anywhere, into anything.
+    // anywhere, into anything, unless it says it does not.
     if (!scene || !ctx.camera || ctx.contentFrame == 0)
     {
         ForgetRecords();
@@ -1451,10 +1531,13 @@ bool Standard2DRenderer::FindChanges(Deki::Scene* scene, const RenderContext& ct
         m_TraitsVersion = adapterVersion;
     }
     RebuildHookLists();
-    if (!m_BeginPasses.empty() || !m_PrePasses.empty() || !m_PostPasses.empty() || !m_EndPasses.empty())
+    for (const RenderPass* pass : m_Passes)
     {
-        ForgetRecords();
-        return false;
+        if (!pass->DrawsParts())
+        {
+            ForgetRecords();
+            return false;
+        }
     }
 
     // The whole view, whatever part of it ctx describes.
@@ -2223,7 +2306,7 @@ bool Standard2DRenderer::PlainPicture(const QuadBlit::Source& source)
 {
     // Only pixels kept by revision, read once: up to the first other one.
     SourceFacts* f = FactsOf(source);
-    if (!f || source.bytesPerPixel < 2)
+    if (!f || QuadBlit::IsAlphaOnly(source))
     {
         return false;
     }

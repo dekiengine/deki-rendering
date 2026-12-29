@@ -1,5 +1,6 @@
 #pragma once
 #include <deki/assets/TextureFilter.h>
+#include <deki/providers/Rect.h>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -114,6 +115,9 @@ struct PixelLayout
 
     /// A single alpha byte per pixel. Font atlases.
     static constexpr PixelLayout Alpha8() { return { 1, true, false }; }
+
+    /// One byte per pixel, a colour of Source::palette. Large opaque pictures.
+    static constexpr PixelLayout Index8() { return { 1, false, false }; }
 
     /// The layout of a texture asset stored in `format`. `hasAlpha` is
     /// separate because it belongs to the asset, not the format: a sprite
@@ -250,7 +254,22 @@ struct Source
     // right, only slow. A revision kept while the pixels change in place
     // shows the old ones.
     uint32_t revision = 0;
+
+    // With bytesPerPixel 1 and no alpha: each byte is one of these 256
+    // colours, 0x00BBGGRR (red in the lowest byte, the highest always 0: what
+    // is in it gets into the next pixel), and not an alpha. A large
+    // picture then takes a third of the memory of RGB888, to keep and to
+    // read, which is most of what drawing it out of slow memory costs. Keep
+    // the colours where they are quick to read, as long as the pixels are; a
+    // change to them is a change of the pixels (revision).
+    const uint32_t* palette = nullptr;
 };
+
+/// Whether a source is only an alpha a pixel, drawn in the tint's colour.
+inline bool IsAlphaOnly(const Source& s)
+{
+    return s.bytesPerPixel == 1 && !s.palette;
+}
 
 /// A fresh, never-zero Source::revision, for whoever writes pixels a source
 /// points at. Unique for the program's life (until it wraps after four
@@ -606,6 +625,15 @@ void RegisterKernel(KernelOp op, RowKernelFn fn);
 // The kernel registered for `op`, or nullptr. Public mainly for tests.
 RowKernelFn GetKernel(KernelOp op);
 
+// A row of palette indexes onto RGB888, in what the chip has for it: draws the
+// first pixels of `count`, returns how many, and the rest are drawn as ever.
+// `to` is on 16 bytes, the indexes anywhere; it reads none past the last. The
+// palette's colours are as in Source::palette.
+using IndexedRowFn = int32_t (*)(const uint8_t* indexes, const uint32_t* palette, uint8_t* to, int32_t count);
+
+// Registers it; nullptr clears it.
+void RegisterIndexedRow(IndexedRowFn fn);
+
 // A large blit drawn on two cores: the platform runs its lower rows on
 // another core while the calling core draws the upper ones. The rows never
 // overlap, so the pixels are the same as drawn on one.
@@ -625,6 +653,22 @@ void RegisterParallelRows(ParallelRowsFn fn, int32_t minPixels);
 
 // The split registered, or nullptr. Public mainly for tests.
 ParallelRowsFn GetParallelRows();
+
+// Rows shared by the platform as it sees fit: for a strip, where the calling
+// core has something of its own to do first and the other need not wait for it.
+//
+// SharedRowsJob draws rows [startY, endY). Each core has its own `lane`, 0 or
+// 1, and calls it as often as there are rows left.
+using SharedRowsJob = void (*)(void* context, int lane, int32_t startY, int32_t endY);
+// Has another core start on [startY, endY) at once, calls first(context) on
+// this one (when not null), then draws rows here too. Returns once all are
+// drawn. False, having run nothing, when it cannot hand work over now.
+using SharedRowsFn = bool (*)(SharedRowsJob job, void (*first)(void* context), void* context, int32_t startY,
+                              int32_t endY);
+
+// Registers it for the strips of a recorded frame (PlayStrip), which without it
+// are halved by RegisterParallelRows' split; nullptr clears it.
+void RegisterSharedRows(SharedRowsFn fn);
 
 // ============================================================================
 // Recorded frames: drawn once, played back in strips, two at once
@@ -647,8 +691,9 @@ ParallelRowsFn GetParallelRows();
 struct RecordedFrame;
 
 /// Starts recording blits into `target`, a whole frame of `width` x `height`
-/// in `format`. The target must be a buffer of that size: what is written
-/// into it otherwise lands there, and gives the recording up.
+/// in `format`. The target must be a buffer of that size, for what is written
+/// into it otherwise, which gives the recording up; where nothing will be
+/// (RenderPass::DrawsOnlyInBlits), any address that is not null does.
 bool BeginRecording(uint8_t* target, int32_t width, int32_t height, Deki::ColorFormat format);
 /// Whether blits into `buffer` are being recorded.
 bool IsRecording(const uint8_t* buffer);
@@ -673,9 +718,18 @@ void PlayRecording(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32
 /// cores where the platform splits work (RegisterParallelRows), and with what
 /// its blender is quicker at drawn by that in between (RegisterRectBlend):
 /// large fades, and onto an RGB888 target large RGB565 pictures as they are.
-/// On the frame's own thread.
+/// On the frame's own thread. `next` is the part of the frame the next call
+/// draws, or null after the last: what it reads is fetched meanwhile, where
+/// the platform does that (RegisterFetchRows).
+///
+/// `meanwhile(context)`, when given, is called once on the calling thread:
+/// while another core already draws, where one does (RegisterSharedRows). For
+/// what the caller has to do between two strips.
 void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int32_t left = 0,
-               int32_t right = INT32_MAX);
+               int32_t right = INT32_MAX, const Deki::Rect* next = nullptr, void (*meanwhile)(void* context) = nullptr,
+               void* context = nullptr);
+/// Starts that for the first call. Not needed: it only gives it a start.
+void FetchStrip(const RecordedFrame& frame, const Deki::Rect& part);
 /// Adds what the playing back drew to the render profiler's paths. On one
 /// thread, once both lanes are done.
 void FlushPlayStats();
@@ -709,6 +763,29 @@ using RectCopyWaitFn = void (*)(int32_t rows);
 // nullptr clears it. Below that, setting up the transfer costs more than it
 // saves.
 void RegisterRectCopy(RectCopyFn fn, RectCopyWaitFn wait, int32_t minPixels);
+
+// Rows of a picture brought from slow memory into fast memory before they are
+// drawn, for a platform whose DMA reads slow memory quicker than its CPU does
+// (the ESP32-P4's). While one strip of a recorded frame is drawn, the rows
+// the next one draws from are on their way (PlayStrip).
+
+/// Where fetched rows are: the first pixel, and a row's bytes to the next.
+struct FetchedRows
+{
+    const uint8_t* pixels = nullptr;
+    int32_t strideBytes = 0;
+};
+/// Starts bringing `rows` rows of `rowBytes` from `src` on, rows
+/// `srcStrideBytes` apart, and says in `out` where they will be. They are
+/// read there after the wait, until the fetch after the next one starts. One
+/// fetch runs at a time. False: it will not, and they are read where they are.
+using FetchRowsFn = bool (*)(const uint8_t* src, int32_t srcStrideBytes, int32_t rowBytes, int32_t rows,
+                             FetchedRows& out);
+/// Waits for the fetch running to be done.
+using FetchWaitFn = void (*)();
+
+// Registers them, for at least `minBytes` in a strip; nullptr clears them.
+void RegisterFetchRows(FetchRowsFn fetch, FetchWaitFn wait, int32_t minBytes);
 
 // The rectangle copy registered, or nullptr. Public mainly for tests.
 RectCopyFn GetRectCopy();

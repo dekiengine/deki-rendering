@@ -69,6 +69,10 @@ public:
     void Render(Deki::Scene* scene, const RenderContext& ctx) override;
     /// Yes, unless one of its passes says no (RenderPass::DrawsInStrips).
     bool DrawsInStrips(Deki::Scene* scene) const override;
+    /// Yes, unless one of its passes says no (RenderPass::DrawsInBlits).
+    bool DrawsInBlits(Deki::Scene* scene) const override;
+    /// Yes, unless one of its passes says no (RenderPass::DrawsOnlyInBlits).
+    bool DrawsOnlyInBlits(Deki::Scene* scene) const override;
     /// For the later strips of a frame whose first strip drew an opaque
     /// image over the whole view (a full-screen background), or found one
     /// over all of the part drawn (a panel).
@@ -226,6 +230,11 @@ private:
         Measuring,
         Replaying
     };
+    /// The pass whose drawing is the frame's first, before any object's own,
+    /// or null: from the plan, once it is whole.
+    const RenderPass* FirstToDraw() const;
+    /// The first of `count` plan entries to draw anything, when that is a pass's.
+    const PlanEntry* FirstDrawn(uint32_t from, uint32_t count) const;
     bool BuildingPlan() const { return m_PlanMode == PlanMode::Recording || m_PlanMode == PlanMode::Measuring; }
     // In external memory, as the lists below: written once a frame, and no
     // size they pass through as they grow is taken from internal RAM.

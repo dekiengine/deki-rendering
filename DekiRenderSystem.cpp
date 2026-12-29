@@ -13,6 +13,9 @@
 #include <deki/Object.h>
 #include <deki/Scene.h>
 #include <deki/ScreenAnchor.h>
+#ifdef DEKI_EDITOR
+#include "editor/StripKeeper.h"
+#endif
 #include "RenderingProjectSettings.h"
 #include <deki/ProjectSettings.h>
 #include <deki/reflection/SettingsRegistry.h>
@@ -129,11 +132,24 @@ bool IsReversed(ScanOrder order)
     return order == ScanOrder::RowsUp || order == ScanOrder::ColumnsLeft;
 }
 
+// The display frames go to: the engine's, but for an editor asked to draw in
+// strips.
+Deki::IDisplay* CurrentDisplay()
+{
+#ifdef DEKI_EDITOR
+    if (StripKeeper* const keeper = StripKeeper::Current())
+    {
+        return keeper;
+    }
+#endif
+    return Deki::Engine::GetInstance().GetDisplay();
+}
+
 // The scan order strips are cut along now: the current display's, or rows
 // from the top when it offers none.
 IScanOrderedDisplay* CurrentScanDisplay()
 {
-    return FindScanOrderedDisplay(Deki::Engine::GetInstance().GetDisplay());
+    return FindScanOrderedDisplay(CurrentDisplay());
 }
 
 // Copies a w x h rectangle of pixels between buffers of different pitches.
@@ -244,6 +260,7 @@ bool DekiRenderSystem::Setup(int32_t width, int32_t height, Deki::ColorFormat fo
         bandRows = rs->bandRows;
         frameMode = rs->frameMode;
         m_RedrawChanges = rs->redrawChanges;
+        m_TwoCoresForParts = rs->changesOnTwoCores;
     }
     else
     {
@@ -261,6 +278,10 @@ bool DekiRenderSystem::Setup(int32_t width, int32_t height, Deki::ColorFormat fo
         if (Deki::ProjectSettings::ReadPackageSettingBool("Rendering", "redrawChanges", b))
         {
             m_RedrawChanges = b;
+        }
+        if (Deki::ProjectSettings::ReadPackageSettingBool("Rendering", "changesOnTwoCores", b))
+        {
+            m_TwoCoresForParts = b;
         }
     }
     if (m_RedrawChanges)
@@ -293,12 +314,17 @@ bool DekiRenderSystem::Setup(int32_t width, int32_t height, Deki::ColorFormat fo
         static_cast<size_t>(width) * static_cast<size_t>(height) * static_cast<size_t>(GetBytesPerPixel(format));
 #ifdef DEKI_EDITOR
     // The editor reads whole frames back (the Play view, captures, the
-    // pixel gates), so it never renders in strips.
+    // pixel gates), so it renders in strips only to compare the two.
     const size_t freeInternal = 0;
-    const FrameChoice choice{ 0, FrameChoice::Why::Editor };
+    if (StripKeeper* const keeper = StripKeeper::Current())
+    {
+        keeper->Resize(width, height, format);
+    }
+    const FrameChoice choice{ StripKeeper::Asked(),
+                              StripKeeper::Asked() > 0 ? FrameChoice::Why::Chosen : FrameChoice::Why::Editor };
 #else
     const size_t freeInternal = Deki::Memory::GetAvailableInternal();
-    Deki::IDisplay* display = Deki::Engine::GetInstance().GetDisplay();
+    Deki::IDisplay* display = CurrentDisplay();
     // A display that takes strips (IScanOrderedDisplay) takes part of a frame
     // too, though it shows only whole ones (a DSI panel's).
     const FrameChoice choice =
@@ -348,7 +374,7 @@ bool DekiRenderSystem::Setup(int32_t width, int32_t height, Deki::ColorFormat fo
     // After the framebuffer, which needs the largest block. Made on the first
     // frame instead, the display's buffers would come out of what the scene
     // loaded before it left for drivers: on a T-Deck, 1 KB of DMA memory.
-    if (IScanOrderedDisplay* scan = FindScanOrderedDisplay(Deki::Engine::GetInstance().GetDisplay()))
+    if (IScanOrderedDisplay* scan = FindScanOrderedDisplay(CurrentDisplay()))
     {
         scan->WillPresentWholeFrames();
     }
@@ -357,7 +383,7 @@ bool DekiRenderSystem::Setup(int32_t width, int32_t height, Deki::ColorFormat fo
 
 bool DekiRenderSystem::TryAdoptDisplayBuffer()
 {
-    Deki::IDisplay* display = Deki::Engine::GetInstance().GetDisplay();
+    Deki::IDisplay* display = CurrentDisplay();
     if (!display || display == m_AdoptionCheckedDisplay)
     {
         return false;
@@ -406,7 +432,7 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
         }
         else
         {
-            Deki::IDisplay* display = Deki::Engine::GetInstance().GetDisplay();
+            Deki::IDisplay* display = CurrentDisplay();
             if (display)
             {
                 int32_t dw = 0, dh = 0;
@@ -518,7 +544,7 @@ void DekiRenderSystem::Render(Deki::Scene* currentScene)
         m_RenderBuffer = m_WholeFrame;
         if (camera->clearEveryFrame && !m_RedrawChanges && !capture)
         {
-            if (IScanOrderedDisplay* scan = FindScanOrderedDisplay(Deki::Engine::GetInstance().GetDisplay()))
+            if (IScanOrderedDisplay* scan = FindScanOrderedDisplay(CurrentDisplay()))
             {
                 m_LentFrame = scan->LendFrame(Deki::FrameBufferBytes(m_ColorFormat, m_ScreenWidth, m_ScreenHeight));
             }
@@ -917,7 +943,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     // Every strip is sent here, so Engine::PresentFrame has nothing left.
     m_PresentCount = 0;
 
-    Deki::IDisplay* display = Deki::Engine::GetInstance().GetDisplay();
+    Deki::IDisplay* display = CurrentDisplay();
     // The display's scan order, asked every frame: strips allocated for
     // another one (the display offered it, or stopped) are cut again.
     IScanOrderedDisplay* scan = FindScanOrderedDisplay(display);
@@ -1031,8 +1057,8 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
         --m_TwoCoresWait;
     }
     else if (!moved && (!partial || (m_TwoCoresForParts && PartWorthTwoCores(*changes, scan))) && !whole &&
-             !m_BandColumns && !m_TwoCoresOff && QuadBlit::GetParallelRows() &&
-             DrawStripsOnTwoCores(scene, camera, scan, display, clear, partial ? changes : nullptr))
+             !m_BandColumns && !m_TwoCoresOff && QuadBlit::GetParallelRows() && m_Renderer->DrawsInBlits(scene) &&
+             DrawStripsOnTwoCores(scene, camera, scan, display, clear, partial ? changes : nullptr, changes != nullptr))
     {
         m_ForceFull = false;
         m_WholeFrameHolds = false;
@@ -1051,6 +1077,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     bool firstSent = !moved;
     const DeferredClear stripClear{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
                                     &DekiRenderSystem::ClearColour };
+    m_FrameParts.clear();
     for (int32_t s = 0; s < strips; ++s)
     {
         const int32_t start = (m_BandReverse ? strips - 1 - s : s) * m_BandRows;
@@ -1066,6 +1093,45 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
         }
         for (const Deki::Rect& part : m_StripParts)
         {
+            m_FrameParts.push_back({ strip, part });
+        }
+    }
+    // Where the display lends the next part's buffer early, a pass with cores
+    // of its own begins that part while this one is finished and sent
+    // (RenderContext::next).
+    struct Ahead
+    {
+        DekiRenderSystem* self;
+        IScanOrderedDisplay* scan;
+        size_t bpp;
+        size_t next;
+        uint8_t* buffer;
+        static bool Take(void* user, uint8_t*& buffer, int32_t& top, int32_t& rows, Deki::Rect& redraw)
+        {
+            Ahead& a = *static_cast<Ahead*>(user);
+            if (a.buffer || a.next >= a.self->m_FrameParts.size())
+            {
+                return false;
+            }
+            const FramePart& p = a.self->m_FrameParts[a.next];
+            a.buffer = a.scan->GetStripBuffer(static_cast<size_t>(p.strip.Width()) * a.bpp * p.strip.Height());
+            buffer = a.buffer;
+            top = p.strip.top;
+            rows = p.strip.Height();
+            redraw = Deki::Rect{ p.part.left - p.strip.left, p.part.top - p.strip.top, p.part.right - p.strip.left,
+                                 p.part.bottom - p.strip.top };
+            return buffer != nullptr;
+        }
+    } ahead{ this, scan, bpp, 0, nullptr };
+    const NextStrip next{ &Ahead::Take, &ahead };
+    const bool mayBegin = scan && scan->LendsStripBuffers() && scan->LendsStripAhead() && !addsOnly && !keep &&
+                          !m_BandColumns && m_Renderer->ClearsLazily()
+        ;
+    for (size_t p = 0; p < m_FrameParts.size(); ++p)
+    {
+        {
+            const Deki::Rect strip = m_FrameParts[p].strip;
+            const Deki::Rect part = m_FrameParts[p].part;
             // Drawn across part of the strip only.
             const bool cut = partial || part.Width() < strip.Width();
             const int32_t sw = strip.Width();
@@ -1076,7 +1142,13 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
                       : nullptr;
             // The strip's buffer: one the display lends, which it then sends as
             // it is, or our own.
-            uint8_t* buffer = scan && scan->LendsStripBuffers() ? scan->GetStripBuffer(stripPitch * sh) : nullptr;
+            uint8_t* buffer = ahead.buffer;
+            ahead.buffer = nullptr;
+            ahead.next = p + 1;
+            if (!buffer && scan && scan->LendsStripBuffers())
+            {
+                buffer = scan->GetStripBuffer(stripPitch * sh);
+            }
             const bool lent = buffer != nullptr;
             if (!lent)
             {
@@ -1123,7 +1195,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             {
                 // Nothing: every pixel is drawn over.
             }
-            else if (!cut && m_Renderer->ClearsLazily())
+            else if (m_Renderer->ClearsLazily())
             {
                 // Left to the renderer, as for a whole frame: run before the
                 // first draw that does not cover it, or taken by a pass that
@@ -1133,7 +1205,9 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
                 m_ClearWidth = sw;
                 m_ClearHeight = sh;
                 m_ClearRects = nullptr;
+                m_ClearStripPart = ctx.redraw;
                 ctx.clear = &stripClear;
+                ctx.next = mayBegin && lent ? &next : nullptr;
             }
             else if (cut)
             {
@@ -1153,6 +1227,7 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
             QuadBlit::RunPendingClear();  // a strip nothing drew in still clears
             m_ClearBuffer = nullptr;
             m_ClearRects = nullptr;
+            m_ClearStripPart = Deki::Rect{};
 
             if (whole)
             {
@@ -1217,6 +1292,17 @@ void DekiRenderSystem::RenderBands(Deki::Scene* scene, CameraComponent* camera, 
     {
         FreeWholeFrame();
     }
+}
+
+const uint8_t* DekiRenderSystem::FrameOfStrips()
+{
+#ifdef DEKI_EDITOR
+    if (const StripKeeper* const keeper = StripKeeper::Current())
+    {
+        return keeper->Frame();
+    }
+#endif
+    return nullptr;
 }
 
 uint8_t* DekiRenderSystem::EnsureWholeFrame(const Deki::Color& clear)
@@ -1542,16 +1628,26 @@ bool DekiRenderSystem::PartWorthTwoCores(const DirtyRegion& changes, const IScan
     return !(scan && scan->SendsPartOfAStrip()) || area / 2 + m_RecordCostPixels < area;
 }
 
+namespace
+{
+// Where a recorded frame is said to be that has no memory: not null, which
+// is no target at all, and nothing can be read or written there.
+constexpr uintptr_t kNoFrame = 64;
+}  // namespace
+
 bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent* camera, IScanOrderedDisplay* scan,
                                             Deki::IDisplay* display, const Deki::Color& clear,
-                                            const DirtyRegion* changes)
+                                            const DirtyRegion* changes, bool planned)
 {
     const size_t bpp = static_cast<size_t>(GetBytesPerPixel(m_ColorFormat));
     const size_t pitch = static_cast<size_t>(m_ScreenWidth) * bpp;
-    if (!m_RecordFrame)
+    // Nothing writes into the frame recorded, or only what does not blit (and
+    // gives the recording up): that needs a whole frame's room, in external
+    // memory where there is some. Otherwise an address nothing is ever at, so
+    // that a pass that said it would not, and does, stops right there.
+    const bool onlyBlits = m_Renderer->DrawsOnlyInBlits(scene);
+    if (!onlyBlits && !m_RecordFrame)
     {
-        // A whole frame's room, written only by what does not blit (and
-        // gives the recording up): in external memory where there is some.
         const bool external = Deki::Memory::IsExternalAvailable();
         m_RecordFrame = static_cast<uint8_t*>(Deki::Memory::Allocate(
             pitch * static_cast<size_t>(m_ScreenHeight), external ? Deki::Memory::External : Deki::Memory::Internal));
@@ -1563,22 +1659,62 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
         }
     }
 
+    const int32_t strips = (m_ScreenHeight + m_BandRows - 1) / m_BandRows;
+    const bool columnsToo = scan && scan->SendsPartOfAStrip();
+    // All of its parts first (StripParts): the whole strip, or what changed;
+    // strips without changes are neither drawn nor sent. Only a display that
+    // takes parts of strips is drawn just their columns.
+    m_PlayParts.clear();
+    for (int32_t s = 0; s < strips; ++s)
+    {
+        const int32_t index = m_BandReverse ? strips - 1 - s : s;
+        const int32_t top = index * m_BandRows;
+        const Deki::Rect strip{ 0, top, m_ScreenWidth, std::min(m_ScreenHeight, top + m_BandRows) };
+        StripParts(changes, strip, scan, m_StripParts);
+        for (const Deki::Rect& part : m_StripParts)
+        {
+            m_PlayParts.push_back({ strip, Deki::Rect{ columnsToo ? part.left : 0, part.top,
+                                                       columnsToo ? part.right : m_ScreenWidth, part.bottom } });
+        }
+    }
+    // What they cover together: nothing outside it is drawn, so none of it
+    // need be recorded.
+    Deki::Rect covered{};
+    for (const PlayPart& p : m_PlayParts)
+    {
+        covered = covered.Empty()
+                      ? p.part
+                      : Deki::Rect{ std::min(covered.left, p.part.left), std::min(covered.top, p.part.top),
+                                    std::max(covered.right, p.part.right), std::max(covered.bottom, p.part.bottom) };
+    }
+
     // The frame, recorded: one walk of the scene.
     const bool profiling = RenderProfiler::IsEnabled();
     const uint64_t recordStart = profiling ? RenderProfiler::Now() : 0;
-    if (!QuadBlit::BeginRecording(m_RecordFrame, m_ScreenWidth, m_ScreenHeight, m_ColorFormat))
+    uint8_t* const target = onlyBlits ? reinterpret_cast<uint8_t*>(kNoFrame) : m_RecordFrame;
+    if (!QuadBlit::BeginRecording(target, m_ScreenWidth, m_ScreenHeight, m_ColorFormat))
     {
         return false;
     }
-    // One walk of the whole frame: none of the strips' per-frame plan.
-    RenderContext ctx{ camera, m_RecordFrame, m_ScreenWidth, m_ScreenHeight, m_ColorFormat };
+    // One walk of the frame, by the plan made while looking for what changed
+    // if there is one: no plan is made for a single walk.
+    RenderContext ctx{ camera, target, m_ScreenWidth, m_ScreenHeight, m_ColorFormat };
+    if (planned)
+    {
+        ctx.contentFrame = m_ContentFrame;
+    }
+    if (covered.Width() < m_ScreenWidth || covered.Height() < m_ScreenHeight)
+    {
+        ctx.redraw = covered;
+    }
     const DeferredClear deferred{ &DekiRenderSystem::ClearFrame, this, &DekiRenderSystem::ClearPixel,
                                   &DekiRenderSystem::ClearColour };
     m_ClearColor = clear;
     m_ClearRects = nullptr;
-    m_ClearBuffer = m_RecordFrame;
+    m_ClearBuffer = target;
     m_ClearWidth = m_ScreenWidth;
     m_ClearHeight = m_ScreenHeight;
+    m_ClearStripPart = ctx.redraw;
     if (m_Renderer->CoversView(ctx))
     {
         // Nothing: every pixel is drawn over.
@@ -1594,6 +1730,7 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
     m_Renderer->Render(scene, ctx);
     QuadBlit::RunPendingClear();
     m_ClearBuffer = nullptr;
+    m_ClearStripPart = Deki::Rect{};
     const char* why = nullptr;
     const QuadBlit::RecordedFrame* frame = QuadBlit::EndRecording(&why);
     if (profiling)
@@ -1618,64 +1755,82 @@ bool DekiRenderSystem::DrawStripsOnTwoCores(Deki::Scene* scene, CameraComponent*
     // Its strips, each on both cores: the upper half of its rows here, the
     // lower half on the other core, into the one buffer, sent as one strip.
     // Redrawn in part, only the rows of a strip that changed.
-    const int32_t strips = (m_ScreenHeight + m_BandRows - 1) / m_BandRows;
     const size_t stripBytes = pitch * static_cast<size_t>(m_BandRows);
+    if (!m_PlayParts.empty())
+    {
+        QuadBlit::FetchStrip(*frame, m_PlayParts[0].part);
+    }
     bool firstSent = true;
     uint64_t playUs = 0, presentUs = 0;
-    for (int32_t s = 0; s < strips; ++s)
+    // A strip drawn, to be sent once the next one is being drawn: the other
+    // core need not wait for that, where the display lends that one's buffer
+    // already.
+    struct Drawn
     {
-        const int32_t index = m_BandReverse ? strips - 1 - s : s;
-        const int32_t top = index * m_BandRows;
-        const int32_t bottom = std::min(m_ScreenHeight, top + m_BandRows);
-        const Deki::Rect strip{ 0, top, m_ScreenWidth, bottom };
-        // Its parts (StripParts): the whole strip, or what changed; strips
-        // without changes are neither drawn nor sent. Only a display that
-        // takes parts of strips is drawn just their columns.
-        StripParts(changes, strip, scan, m_StripParts);
-        const bool columnsToo = scan && scan->SendsPartOfAStrip();
-        for (const Deki::Rect& part : m_StripParts)
+        IScanOrderedDisplay* scan;
+        ScanStrip strip;
+        uint64_t us;
+        bool waits;
+    } drawn{ scan, {}, 0, false };
+    const auto sendDrawn = [](void* context)
+    {
+        Drawn& d = *static_cast<Drawn*>(context);
+        if (!d.waits)
         {
-            const int32_t from = part.top, to = part.bottom;
-            const int32_t left = columnsToo ? part.left : 0, right = columnsToo ? part.right : m_ScreenWidth;
-            uint8_t* buffer = scan && scan->LendsStripBuffers() ? scan->GetStripBuffer(stripBytes) : nullptr;
-            if (!buffer)
+            return;
+        }
+        const uint64_t start = RenderProfiler::IsEnabled() ? RenderProfiler::Now() : 0;
+        d.scan->PresentStrip(d.strip);
+        d.waits = false;
+        d.us += start ? RenderProfiler::Now() - start : 0;
+    };
+    const bool sendsLater = scan && scan->LendsStripBuffers() && scan->LendsStripAhead();
+    for (size_t n = 0; n < m_PlayParts.size(); ++n)
+    {
+        const Deki::Rect& strip = m_PlayParts[n].strip;
+        const Deki::Rect& part = m_PlayParts[n].part;
+        const Deki::Rect* const next = n + 1 < m_PlayParts.size() ? &m_PlayParts[n + 1].part : nullptr;
+        uint8_t* buffer = scan && scan->LendsStripBuffers() ? scan->GetStripBuffer(stripBytes) : nullptr;
+        if (!buffer)
+        {
+            sendDrawn(&drawn);
+            if (!m_BandBuffer && !AllocateBand())
             {
-                if (!m_BandBuffer && !AllocateBand())
-                {
-                    DEKI_LOG_ERROR("[Rendering] no internal memory for a strip; nothing is drawn");
-                    return true;
-                }
-                buffer = m_BandBuffer;
+                DEKI_LOG_ERROR("[Rendering] no internal memory for a strip; nothing is drawn");
+                return true;
             }
-            const uint64_t playStart = profiling ? RenderProfiler::Now() : 0;
-            QuadBlit::PlayStrip(*frame, buffer + static_cast<size_t>(from - top) * pitch, from, to, left, right);
-            const uint64_t presentStart = profiling ? RenderProfiler::Now() : 0;
-            playUs += presentStart - playStart;
-            const Deki::Rect send{ left, from, right, to };
-            if (scan)
+            buffer = m_BandBuffer;
+        }
+        const uint64_t playStart = profiling ? RenderProfiler::Now() : 0;
+        const uint64_t sentBefore = drawn.us;
+        QuadBlit::PlayStrip(*frame, buffer + static_cast<size_t>(part.top - strip.top) * pitch, part.top, part.bottom,
+                            part.left, part.right, next, sendDrawn, &drawn);
+        const uint64_t presentStart = profiling ? RenderProfiler::Now() : 0;
+        playUs += presentStart - playStart - (drawn.us - sentBefore);
+        if (scan)
+        {
+            drawn.strip.pixels = buffer;
+            drawn.strip.stride = m_ScreenWidth;
+            drawn.strip.strip = strip;
+            drawn.strip.changed = part;
+            drawn.strip.format = m_ColorFormat;
+            drawn.strip.firstOfFrame = firstSent;
+            drawn.waits = true;
+            if (!sendsLater || !next || buffer == m_BandBuffer)
             {
-                ScanStrip out;
-                out.pixels = buffer;
-                out.stride = m_ScreenWidth;
-                out.strip = strip;
-                out.changed = send;
-                out.format = m_ColorFormat;
-                out.firstOfFrame = firstSent;
-                scan->PresentStrip(out);
-            }
-            else
-            {
-                const auto* frameBase = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(buffer) -
-                                                                         static_cast<uintptr_t>(top) * pitch);
-                display->PresentRegions(frameBase, m_ScreenWidth, m_ScreenHeight, m_ColorFormat, &send, 1);
-            }
-            firstSent = false;
-            if (profiling)
-            {
-                presentUs += RenderProfiler::Now() - presentStart;
+                sendDrawn(&drawn);
             }
         }
+        else
+        {
+            const auto* frameBase = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(buffer) -
+                                                                     static_cast<uintptr_t>(strip.top) * pitch);
+            display->PresentRegions(frameBase, m_ScreenWidth, m_ScreenHeight, m_ColorFormat, &part, 1);
+            presentUs += profiling ? RenderProfiler::Now() - presentStart : 0;
+        }
+        firstSent = false;
     }
+    presentUs += drawn.us;
     QuadBlit::FlushPlayStats();
     if (scan && !firstSent)
     {
@@ -1785,12 +1940,15 @@ void DekiRenderSystem::ClearFrameWith(const uint8_t* pixel)
     uint8_t* const target = m_ClearBuffer ? m_ClearBuffer : m_RenderBuffer;
     const int32_t w = m_ClearBuffer ? m_ClearWidth : m_ScreenWidth;
     const int32_t h = m_ClearBuffer ? m_ClearHeight : m_ScreenHeight;
+    // One rectangle, unless a region lists them.
+    const Deki::Rect all =
+        m_ClearBuffer && !m_ClearStripPart.Empty() ? m_ClearStripPart : Deki::Rect{ 0, 0, w, h };
     if (target && QuadBlit::IsRecording(target))
     {
         // Kept among the frame's blits, drawn when its strips are.
         if (!m_ClearRects)
         {
-            QuadBlit::RecordFill(0, 0, w, h, pixel);
+            QuadBlit::RecordFill(all.left, all.top, all.right, all.bottom, pixel);
         }
         else
         {
@@ -1804,7 +1962,7 @@ void DekiRenderSystem::ClearFrameWith(const uint8_t* pixel)
     {
         if (!m_ClearRects)
         {
-            FillRect(target, w, h, m_ColorFormat, 0, 0, w, h, pixel);
+            FillRect(target, w, h, m_ColorFormat, all.left, all.top, all.Width(), all.Height(), pixel);
         }
         else
         {
@@ -1827,7 +1985,8 @@ void DekiRenderSystem::ClearFrame(void* owner)
 
 bool DekiRenderSystem::ClearPixel(void* owner, uint8_t* out)
 {
-    // Only a clear of the whole frame: a pass that takes it writes all of it.
+    // Only a clear of the whole frame, or of a strip's part, which a pass
+    // that takes it writes all of: nothing else of the strip is looked at.
     const DekiRenderSystem* self = static_cast<const DekiRenderSystem*>(owner);
     if ((!self->m_RenderBuffer && !self->m_ClearBuffer) || self->m_ClearRects)
     {

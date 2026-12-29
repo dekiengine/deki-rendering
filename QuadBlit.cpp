@@ -107,6 +107,13 @@ void RegisterParallelRows(ParallelRowsFn fn, int32_t minPixels)
     s_ParallelMinPixels = minPixels;
 }
 
+static SharedRowsFn s_SharedRows = nullptr;
+
+void RegisterSharedRows(SharedRowsFn fn)
+{
+    s_SharedRows = fn;
+}
+
 ParallelRowsFn GetParallelRows()
 {
     return s_ParallelRows;
@@ -138,6 +145,39 @@ void RegisterRectCopy(RectCopyFn fn, RectCopyWaitFn wait, int32_t minPixels)
     s_RectCopy = fn;
     s_RectCopyWait = wait;
     s_RectCopyMinPixels = minPixels;
+}
+
+static FetchRowsFn s_FetchRows = nullptr;
+static FetchWaitFn s_FetchWait = nullptr;
+static int32_t s_FetchMinBytes = 0;
+
+// The rows fetched for one part of a recorded frame (FetchStrip): where they
+// were, and where they are.
+struct FetchedPart
+{
+    const RecordedFrame* frame = nullptr;
+    Deki::Rect part{};
+    const uint8_t* from = nullptr;
+    const uint8_t* at = nullptr;
+    size_t fromStride = 0;
+    size_t atStride = 0;
+    size_t rowBytes = 0;
+    size_t rows = 0;
+};
+// The one on its way, and the one being drawn from, which both cores read.
+static FetchedPart s_Fetching;
+static FetchedPart s_Fetched;
+
+void RegisterFetchRows(FetchRowsFn fetch, FetchWaitFn wait, int32_t minBytes)
+{
+    if (s_Fetching.frame)
+    {
+        s_FetchWait();
+        s_Fetching.frame = nullptr;
+    }
+    s_FetchRows = wait ? fetch : nullptr;
+    s_FetchWait = wait;
+    s_FetchMinBytes = minBytes;
 }
 
 RectCopyFn GetRectCopy()
@@ -2068,9 +2108,119 @@ void AbandonRecording(const char* why)
     }
 }
 
+// Where a recorded blit leaves no pixel as it was: false when it may.
+static bool CoversWhat(const RecordedOp& op, Deki::Rect& what)
+{
+    if (op.kind == RecordedOp::Kind::Fill)
+    {
+        what = Deki::Rect{ op.x, op.y, op.w, op.h };
+        return true;
+    }
+    const Source& s = op.source;
+    if (op.kind != RecordedOp::Kind::Scaled || op.tint[3] != 255 || s.hasAlpha || s.hasChromaKey)
+    {
+        return false;
+    }
+    const SrcKind kind = KindOf(s);
+    if (kind != SrcKind::RGB565 && kind != SrcKind::RGB888 && kind != SrcKind::INDEX8)
+    {
+        return false;
+    }
+    what = Deki::Rect{ std::max(op.x, op.clip.left), std::max(op.y, op.clip.top), std::min(op.x + op.w, op.clip.right),
+                       std::min(op.y + op.h, op.clip.bottom) };
+    return true;
+}
+
+// A frame's clear is recorded whole, before what is drawn over it is known.
+// What of a large fill a later picture covers for certain is left out: the
+// fill becomes what is around the picture, up to four parts.
+static void LeaveOutCovered()
+{
+    constexpr int64_t kLeast = 16384;
+    auto& ops = s_Recorded.ops;
+    for (size_t i = 0; i < ops.size(); ++i)
+    {
+        if (ops[i].kind != RecordedOp::Kind::Fill)
+        {
+            continue;
+        }
+        const RecordedOp fill = ops[i];
+        if (static_cast<int64_t>(fill.w - fill.x) * (fill.h - fill.y) < kLeast)
+        {
+            continue;
+        }
+        Deki::Rect most{};
+        int64_t area = kLeast - 1;
+        for (size_t k = i + 1; k < ops.size(); ++k)
+        {
+            Deki::Rect r;
+            if (!CoversWhat(ops[k], r))
+            {
+                continue;
+            }
+            r = Deki::Rect{ std::max(r.left, fill.x), std::max(r.top, fill.y), std::min(r.right, fill.w),
+                            std::min(r.bottom, fill.h) };
+            const int64_t covered = r.Empty() ? 0 : static_cast<int64_t>(r.Width()) * r.Height();
+            if (covered > area)
+            {
+                area = covered;
+                most = r;
+            }
+        }
+        if (area < kLeast)
+        {
+            continue;
+        }
+        const Deki::Rect parts[4] = { { fill.x, fill.y, fill.w, most.top },
+                                      { fill.x, most.top, most.left, most.bottom },
+                                      { most.right, most.top, fill.w, most.bottom },
+                                      { fill.x, most.bottom, fill.w, fill.h } };
+        size_t at = i;
+        for (const Deki::Rect& part : parts)
+        {
+            if (part.Empty())
+            {
+                continue;
+            }
+            RecordedOp op = fill;
+            op.x = part.left;
+            op.y = part.top;
+            op.w = part.right;
+            op.h = part.bottom;
+            if (at == i)
+            {
+                ops[i] = op;
+                s_Recorded.rows[i * 2] = part.top;
+                s_Recorded.rows[i * 2 + 1] = part.bottom;
+            }
+            else
+            {
+                ops.insert(ops.begin() + static_cast<ptrdiff_t>(at), op);
+                const int32_t rows[2] = { part.top, part.bottom };
+                s_Recorded.rows.insert(s_Recorded.rows.begin() + static_cast<ptrdiff_t>(at * 2), rows, rows + 2);
+            }
+            ++at;
+        }
+        if (at == i)
+        {
+            // All of it covered: it stays, with no row to draw.
+            ops[i].h = ops[i].y;
+            s_Recorded.rows[i * 2 + 1] = s_Recorded.rows[i * 2];
+        }
+        else
+        {
+            i = at - 1;
+        }
+    }
+}
+
 const RecordedFrame* EndRecording(const char** why)
 {
     s_RecordTarget = nullptr;
+    if (!s_Recorded.abandoned)
+    {
+        LeaveOutCovered();
+    }
     if (why)
     {
         *why = s_Recorded.abandoned;
@@ -2081,6 +2231,46 @@ const RecordedFrame* EndRecording(const char** why)
 size_t RecordedCount(const RecordedFrame& frame)
 {
     return frame.ops.size();
+}
+
+// Whether what `op` draws within `clip` was fetched (FetchStrip): `out` is then
+// its picture, as if all of it were where the fetched rows are. Any blit that
+// reads those rows, not only the one they were fetched for: a picture's
+// parts are often drawn over it again, in other colours.
+static bool FetchedFor(const RecordedFrame& frame, const RecordedOp& op, const ClipRect& clip, Source& out)
+{
+    const Source& s = op.source;
+    if (s_Fetched.frame != &frame || op.w != s.width || op.h != s.height || HasFlips(s) || s.uniformRows ||
+        s.uniformColumns || !s.pixels || static_cast<size_t>(SourceStride(s)) != s_Fetched.fromStride)
+    {
+        return false;
+    }
+    const int32_t left = std::max(clip.left, op.x), right = std::min(clip.right, op.x + op.w);
+    const int32_t top = std::max(clip.top, op.y), bottom = std::min(clip.bottom, op.y + op.h);
+    if (left >= right || top >= bottom)
+    {
+        return false;
+    }
+    const size_t bpp = static_cast<size_t>(s.bytesPerPixel);
+    const size_t before = static_cast<size_t>(top - op.y) * s_Fetched.fromStride + static_cast<size_t>(left - op.x) * bpp;
+    const uintptr_t first = reinterpret_cast<uintptr_t>(s.pixels) + before;
+    const uintptr_t from = reinterpret_cast<uintptr_t>(s_Fetched.from);
+    if (first < from)
+    {
+        return false;
+    }
+    const size_t row = (first - from) / s_Fetched.fromStride, across = (first - from) % s_Fetched.fromStride;
+    if (row + static_cast<size_t>(bottom - top) > s_Fetched.rows ||
+        across + static_cast<size_t>(right - left) * bpp > s_Fetched.rowBytes)
+    {
+        return false;
+    }
+    out = s;
+    out.stride = static_cast<int32_t>(s_Fetched.atStride);
+    out.pixels = reinterpret_cast<const uint8_t*>(
+        reinterpret_cast<uintptr_t>(s_Fetched.at) + row * s_Fetched.atStride + across -
+        static_cast<uintptr_t>(top - op.y) * s_Fetched.atStride - static_cast<uintptr_t>(left - op.x) * bpp);
+    return true;
 }
 
 // PlayRecording, of the blits [first, last) only.
@@ -2109,6 +2299,7 @@ static void PlayOps(const RecordedFrame& frame, size_t first, size_t last, uint8
         reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(rows) - static_cast<uintptr_t>(top) * pitch);
     PlayState* const before = t_Play;
     t_Play = s_PlayStates[lane];
+    Source fetched;
     for (size_t i = first; i < last; i++)
     {
         const int32_t opTop = frame.rows[i * 2], opBottom = frame.rows[i * 2 + 1];
@@ -2130,8 +2321,9 @@ static void PlayOps(const RecordedFrame& frame, size_t first, size_t last, uint8
         switch (op.kind)
         {
             case RecordedOp::Kind::Scaled:
-                BlitScaled(op.source, at, frame.width, frame.height, frame.format, op.x, op.y, op.w, op.h, op.tint[0],
-                           op.tint[1], op.tint[2], op.tint[3], op.dither);
+                BlitScaled(FetchedFor(frame, op, clip, fetched) ? fetched : op.source, at, frame.width, frame.height,
+                           frame.format, op.x, op.y, op.w, op.h, op.tint[0], op.tint[1], op.tint[2], op.tint[3],
+                           op.dither);
                 break;
             case RecordedOp::Kind::Turned:
                 Blit(op.source, at, frame.width, frame.height, frame.format, op.x, op.y, op.scaleX, op.scaleY,
@@ -3241,7 +3433,7 @@ static BlenderPart BlenderPartOf(const RecordedOp& op, Deki::ColorFormat format)
         return BlenderPart::None;
     }
     const SrcKind kind = KindOf(s);
-    if (kind == SrcKind::ALPHA8 || (!rgb888 && kind != SrcKind::RGB565 && kind != SrcKind::RGB565A8))
+    if (kind == SrcKind::ALPHA8 || kind == SrcKind::INDEX8 || (!rgb888 && kind != SrcKind::RGB565 && kind != SrcKind::RGB565A8))
     {
         return BlenderPart::None;
     }
@@ -3256,12 +3448,91 @@ static BlenderPart BlenderPartOf(const RecordedOp& op, Deki::ColorFormat format)
     return rgb888 && !tinted && WorthConverting(s) ? BlenderPart::Convert : BlenderPart::None;
 }
 
-void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int32_t left, int32_t right)
+void FetchStrip(const RecordedFrame& frame, const Deki::Rect& part)
 {
+    if (!s_FetchRows || s_Fetching.frame)
+    {
+        return;
+    }
+    // The picture drawn pixel for pixel that this part reads the most of.
+    size_t most = 0;
+    int64_t mostBytes = std::max<int64_t>(s_FetchMinBytes, 1) - 1;
+    Deki::Rect from{};
+    for (size_t i = 0; i < frame.ops.size(); ++i)
+    {
+        if (frame.rows[i * 2 + 1] <= part.top || frame.rows[i * 2] >= part.bottom)
+        {
+            continue;
+        }
+        const RecordedOp& op = frame.ops[i];
+        const Source& s = op.source;
+        if (op.kind != RecordedOp::Kind::Scaled || op.w != s.width || op.h != s.height || HasFlips(s) ||
+            s.uniformRows || s.uniformColumns || op.ownedPixels || BlenderPartOf(op, frame.format) != BlenderPart::None)
+        {
+            continue;
+        }
+        const Deki::Rect r{ std::max({ op.x, op.clip.left, part.left, int32_t{ 0 } }),
+                            std::max({ op.y, op.clip.top, part.top, int32_t{ 0 } }),
+                            std::min({ op.x + op.w, op.clip.right, part.right, frame.width }),
+                            std::min({ op.y + op.h, op.clip.bottom, part.bottom, frame.height }) };
+        const int64_t bytes = r.Empty() ? 0 : static_cast<int64_t>(r.Width()) * r.Height() * s.bytesPerPixel;
+        if (bytes > mostBytes)
+        {
+            mostBytes = bytes;
+            most = i;
+            from = Deki::Rect{ r.left - op.x, r.top - op.y, r.right - op.x, r.bottom - op.y };
+        }
+    }
+    if (from.Empty())
+    {
+        return;
+    }
+    const Source& s = frame.ops[most].source;
+    const size_t stride = static_cast<size_t>(SourceStride(s));
+    const size_t across = static_cast<size_t>(from.left) * static_cast<size_t>(s.bytesPerPixel);
+    FetchedRows rows;
+    if (!s_FetchRows(s.pixels + static_cast<size_t>(from.top) * stride + across, static_cast<int32_t>(stride),
+                     from.Width() * s.bytesPerPixel, from.Height(), rows))
+    {
+        return;
+    }
+    s_Fetching.frame = &frame;
+    s_Fetching.part = part;
+    s_Fetching.from = s.pixels + static_cast<size_t>(from.top) * stride + across;
+    s_Fetching.at = rows.pixels;
+    s_Fetching.fromStride = stride;
+    s_Fetching.atStride = static_cast<size_t>(rows.strideBytes);
+    s_Fetching.rowBytes = static_cast<size_t>(from.Width()) * static_cast<size_t>(s.bytesPerPixel);
+    s_Fetching.rows = static_cast<size_t>(from.Height());
+}
+
+void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t bottom, int32_t left, int32_t right,
+               const Deki::Rect* next, void (*meanwhile)(void* context), void* context)
+{
+    // What was fetched is for one part, and only while it is drawn.
+    s_Fetched.frame = nullptr;
+    if (s_Fetching.frame)
+    {
+        s_FetchWait();
+        const Deki::Rect& p = s_Fetching.part;
+        if (s_Fetching.frame == &frame && p.top == top && p.bottom == bottom && p.left == left && p.right == right)
+        {
+            s_Fetched = s_Fetching;
+        }
+        s_Fetching.frame = nullptr;
+    }
+    struct Over
+    {
+        ~Over() { s_Fetched.frame = nullptr; }
+    } over;
     left = std::max<int32_t>(left, 0);
     right = std::min(right, frame.width);
     if (!rows || top >= bottom || left >= right || t_Play)
     {
+        if (meanwhile)
+        {
+            meanwhile(context);
+        }
         return;
     }
     struct Part
@@ -3271,13 +3542,65 @@ void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t b
         uint8_t* rows;
         int32_t top, left, right;
         size_t pitch;
+        // Done by the calling core while the other one draws.
+        const Deki::Rect* next;
+        void (*meanwhile)(void* context);
+        void* context;
     } part{ &frame, 0, 0, rows, top, left, right,
-            static_cast<size_t>(frame.width) * static_cast<size_t>(FormatBytes(frame.format)) };
+            static_cast<size_t>(frame.width) * static_cast<size_t>(FormatBytes(frame.format)), next, meanwhile, context };
+    const SharedRowsJob playShared = [](void* context, int lane, int32_t startY, int32_t endY)
+    {
+        const Part* p = static_cast<const Part*>(context);
+        PlayOps(*p->frame, p->first, p->last, p->rows + static_cast<size_t>(startY - p->top) * p->pitch, startY, endY,
+                lane, p->left, p->right);
+    };
+    const auto doFirst = [](void* some)
+    {
+        Part* p = static_cast<Part*>(some);
+        if (p->next)
+        {
+            FetchStrip(*p->frame, *p->next);
+        }
+        if (p->meanwhile)
+        {
+            p->meanwhile(p->context);
+        }
+        p->next = nullptr;
+        p->meanwhile = nullptr;
+    };
+    if (!s_SharedRows)
+    {
+        doFirst(&part);
+    }
     const RowsJob play = [](void* context, int32_t startY, int32_t endY)
     {
         const Part* p = static_cast<const Part*>(context);
         PlayOps(*p->frame, p->first, p->last, p->rows + static_cast<size_t>(startY - p->top) * p->pitch, startY, endY,
                 startY == p->top ? 0 : 1, p->left, p->right);
+    };
+    // The blits [first, last), in some of the rows only, on both cores.
+    const auto playRows = [&](size_t first, size_t last, int32_t from, int32_t to)
+    {
+        if (from >= to)
+        {
+            return;
+        }
+        Part some = part;
+        some.first = first;
+        some.last = last;
+        some.rows = rows + static_cast<size_t>(from - top) * part.pitch;
+        some.top = from;
+        if (s_SharedRows && to - from >= 2 &&
+            s_SharedRows(playShared, doFirst, &some, from, to))
+        {
+            part.next = nullptr;
+            part.meanwhile = nullptr;
+            return;
+        }
+        if (to - from < 2 || !s_ParallelRows || !s_ParallelRows(play, &some, from, from + (to - from + 1) / 2, to))
+        {
+            play(&some, from, to);
+        }
     };
     // The blits before `last` not drawn yet, on both cores.
     const auto playUpTo = [&](size_t last)
@@ -3288,10 +3611,9 @@ void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t b
         {
             any = frame.rows[i * 2 + 1] > top && frame.rows[i * 2] < bottom;
         }
-        if (any && (bottom - top < 2 || !s_ParallelRows ||
-                    !s_ParallelRows(play, &part, top, top + (bottom - top + 1) / 2, bottom)))
+        if (any)
         {
-            play(&part, top, bottom);
+            playRows(part.first, last, top, bottom);
         }
         part.first = last;
     };
@@ -3348,6 +3670,7 @@ void PlayStrip(const RecordedFrame& frame, uint8_t* rows, int32_t top, int32_t b
         }
     }
     playUpTo(n);
+    doFirst(&part);
 }
 
 void NextFrame()
@@ -3527,7 +3850,7 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
     // from a copy scaled once instead (Source::cacheScaled).
     if (!t_Play && source.cacheScaled && source.stretchWidth == 0 && source.stretchHeight == 0 &&
         (destWidth != source.width || destHeight != source.height) && !source.hasChromaKey &&
-        !(useOrderedDither && source.hasAlpha) && !HasFlips(source) && KindOf(source) != SrcKind::ALPHA8)
+        !(useOrderedDither && source.hasAlpha) && !HasFlips(source) && source.bytesPerPixel > 1)
     {
         Source copy;
         if (ScaledCopyFor(source, destWidth, destHeight, copy))
@@ -3779,7 +4102,7 @@ void BlitScaled(const Source& source, uint8_t* target, int32_t targetWidth, int3
     const bool convert = plain && WorthConverting(source) &&
                          static_cast<int64_t>(bounds.endX - bounds.startX) * (bounds.endY - bounds.startY) >=
                              kConvertMinPixels;
-    if (oneToOne && targetFormat == Deki::ColorFormat::RGB888 && kind != SrcKind::ALPHA8 && !p.hasKey && !p.dither &&
+    if (oneToOne && targetFormat == Deki::ColorFormat::RGB888 && source.bytesPerPixel > 1 && !p.hasKey && !p.dither &&
         !p.flips && (p.hasAlphaTint || (blendAlpha && p.hasTint) || convert) &&
         BlendRectOf(source, blendAlpha, true, reinterpret_cast<uint16_t*>(target), targetWidth, targetHeight, destX,
                     destY, bounds, p, convert))
@@ -4393,7 +4716,7 @@ bool CoversRect(const Source& source, int32_t screenX, int32_t screenY, float sc
 {
     // Every pixel of an opaque source writes its colour (a tint changes the
     // colour, not that). Alpha-only sources and colour keys leave holes.
-    if (!source.pixels || source.width <= 0 || source.height <= 0 || source.bytesPerPixel < 2 || source.hasAlpha ||
+    if (!source.pixels || source.width <= 0 || source.height <= 0 || IsAlphaOnly(source) || source.hasAlpha ||
         source.hasChromaKey || tintA != 255 || rotation != 0.0f)
     {
         return false;
@@ -4457,7 +4780,7 @@ bool VisibleBounds(const Source& source, int32_t& left, int32_t& top, int32_t& r
     left = top = 0;
     right = w;
     bottom = h;
-    if (!source.hasAlpha && source.bytesPerPixel > 1)
+    if (!source.hasAlpha && !IsAlphaOnly(source))
     {
         return true;
     }
@@ -4571,7 +4894,7 @@ bool OpaqueInterior(const Source& source, int32_t& left, int32_t& top, int32_t& 
         return false;
     }
     const size_t alphaAt = source.bytesPerPixel == 1 ? 0 : source.alphaOffset;
-    if (!source.hasAlpha && source.bytesPerPixel > 1)
+    if (!source.hasAlpha && !IsAlphaOnly(source))
     {
         left = top = 0;
         right = w;
