@@ -17,7 +17,7 @@ alongside one that has them.
   a row of them registers it (`QuadBlit::RegisterIndexedRow`).
 - **Rows brought to fast memory ahead of the CPU** (`RegisterFetchRows`): while a
   strip is drawn, a platform's DMA fetches what the next one reads, for every
-  picture that reads it.
+  picture that reads it, drawn at its own size or another.
 - **Strips shared by two cores as they come free** (`RegisterSharedRows`): one
   core sends the strip before while the other already draws.
 - **A pass that writes no pixels itself says so** (`RenderPass::DrawsOnlyInBlits`).

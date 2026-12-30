@@ -2233,6 +2233,39 @@ size_t RecordedCount(const RecordedFrame& frame)
     return frame.ops.size();
 }
 
+// Which of its picture's pixels `op` reads for `on`, a part of the frame it
+// draws in. False for one that does not read them in rows and in order, or
+// reads so few of them that they are not worth fetching.
+static bool ReadsOf(const RecordedOp& op, const Deki::Rect& on, Deki::Rect& from)
+{
+    const Source& s = op.source;
+    if (op.kind != RecordedOp::Kind::Scaled || on.Empty() || !s.pixels || HasFlips(s) || s.uniformRows ||
+        s.uniformColumns)
+    {
+        return false;
+    }
+    if (op.w == s.width && op.h == s.height)
+    {
+        from = Deki::Rect{ on.left - op.x, on.top - op.y, on.right - op.x, on.bottom - op.y };
+        return true;
+    }
+    // The nearest pixels of a picture drawn at another size (PipelineScaled).
+    // One drawn at half its size or less leaves out more than it reads.
+    if (s.filter != Deki::TextureFilter::Point || s.stretchWidth != 0 || s.stretchHeight != 0 || op.w * 2 <= s.width ||
+        op.h * 2 <= s.height)
+    {
+        return false;
+    }
+    const auto reads = [](int32_t at, int32_t size, int32_t drawn)
+    {
+        const uint32_t step = (static_cast<uint32_t>(size) << 16) / static_cast<uint32_t>(drawn);
+        return static_cast<int32_t>((static_cast<uint32_t>(at) * step + ((step - 1) >> 1)) >> 16);
+    };
+    from = Deki::Rect{ reads(on.left - op.x, s.width, op.w), reads(on.top - op.y, s.height, op.h),
+                       reads(on.right - 1 - op.x, s.width, op.w) + 1, reads(on.bottom - 1 - op.y, s.height, op.h) + 1 };
+    return true;
+}
+
 // Whether what `op` draws within `clip` was fetched (FetchStrip): `out` is then
 // its picture, as if all of it were where the fetched rows are. Any blit that
 // reads those rows, not only the one they were fetched for: a picture's
@@ -2240,19 +2273,19 @@ size_t RecordedCount(const RecordedFrame& frame)
 static bool FetchedFor(const RecordedFrame& frame, const RecordedOp& op, const ClipRect& clip, Source& out)
 {
     const Source& s = op.source;
-    if (s_Fetched.frame != &frame || op.w != s.width || op.h != s.height || HasFlips(s) || s.uniformRows ||
-        s.uniformColumns || !s.pixels || static_cast<size_t>(SourceStride(s)) != s_Fetched.fromStride)
+    if (s_Fetched.frame != &frame || static_cast<size_t>(SourceStride(s)) != s_Fetched.fromStride)
     {
         return false;
     }
-    const int32_t left = std::max(clip.left, op.x), right = std::min(clip.right, op.x + op.w);
-    const int32_t top = std::max(clip.top, op.y), bottom = std::min(clip.bottom, op.y + op.h);
-    if (left >= right || top >= bottom)
+    const Deki::Rect on{ std::max(clip.left, op.x), std::max(clip.top, op.y), std::min(clip.right, op.x + op.w),
+                         std::min(clip.bottom, op.y + op.h) };
+    Deki::Rect reads{};
+    if (!ReadsOf(op, on, reads))
     {
         return false;
     }
     const size_t bpp = static_cast<size_t>(s.bytesPerPixel);
-    const size_t before = static_cast<size_t>(top - op.y) * s_Fetched.fromStride + static_cast<size_t>(left - op.x) * bpp;
+    const size_t before = static_cast<size_t>(reads.top) * s_Fetched.fromStride + static_cast<size_t>(reads.left) * bpp;
     const uintptr_t first = reinterpret_cast<uintptr_t>(s.pixels) + before;
     const uintptr_t from = reinterpret_cast<uintptr_t>(s_Fetched.from);
     if (first < from)
@@ -2260,8 +2293,8 @@ static bool FetchedFor(const RecordedFrame& frame, const RecordedOp& op, const C
         return false;
     }
     const size_t row = (first - from) / s_Fetched.fromStride, across = (first - from) % s_Fetched.fromStride;
-    if (row + static_cast<size_t>(bottom - top) > s_Fetched.rows ||
-        across + static_cast<size_t>(right - left) * bpp > s_Fetched.rowBytes)
+    if (row + static_cast<size_t>(reads.Height()) > s_Fetched.rows ||
+        across + static_cast<size_t>(reads.Width()) * bpp > s_Fetched.rowBytes)
     {
         return false;
     }
@@ -2269,7 +2302,7 @@ static bool FetchedFor(const RecordedFrame& frame, const RecordedOp& op, const C
     out.stride = static_cast<int32_t>(s_Fetched.atStride);
     out.pixels = reinterpret_cast<const uint8_t*>(
         reinterpret_cast<uintptr_t>(s_Fetched.at) + row * s_Fetched.atStride + across -
-        static_cast<uintptr_t>(top - op.y) * s_Fetched.atStride - static_cast<uintptr_t>(left - op.x) * bpp);
+        static_cast<uintptr_t>(reads.top) * s_Fetched.atStride - static_cast<uintptr_t>(reads.left) * bpp);
     return true;
 }
 
@@ -3454,7 +3487,7 @@ void FetchStrip(const RecordedFrame& frame, const Deki::Rect& part)
     {
         return;
     }
-    // The picture drawn pixel for pixel that this part reads the most of.
+    // The picture this part reads the most of.
     size_t most = 0;
     int64_t mostBytes = std::max<int64_t>(s_FetchMinBytes, 1) - 1;
     Deki::Rect from{};
@@ -3466,8 +3499,7 @@ void FetchStrip(const RecordedFrame& frame, const Deki::Rect& part)
         }
         const RecordedOp& op = frame.ops[i];
         const Source& s = op.source;
-        if (op.kind != RecordedOp::Kind::Scaled || op.w != s.width || op.h != s.height || HasFlips(s) ||
-            s.uniformRows || s.uniformColumns || op.ownedPixels || BlenderPartOf(op, frame.format) != BlenderPart::None)
+        if (op.ownedPixels || BlenderPartOf(op, frame.format) != BlenderPart::None)
         {
             continue;
         }
@@ -3475,12 +3507,14 @@ void FetchStrip(const RecordedFrame& frame, const Deki::Rect& part)
                             std::max({ op.y, op.clip.top, part.top, int32_t{ 0 } }),
                             std::min({ op.x + op.w, op.clip.right, part.right, frame.width }),
                             std::min({ op.y + op.h, op.clip.bottom, part.bottom, frame.height }) };
-        const int64_t bytes = r.Empty() ? 0 : static_cast<int64_t>(r.Width()) * r.Height() * s.bytesPerPixel;
+        Deki::Rect reads{};
+        const int64_t bytes =
+            ReadsOf(op, r, reads) ? static_cast<int64_t>(reads.Width()) * reads.Height() * s.bytesPerPixel : 0;
         if (bytes > mostBytes)
         {
             mostBytes = bytes;
             most = i;
-            from = Deki::Rect{ r.left - op.x, r.top - op.y, r.right - op.x, r.bottom - op.y };
+            from = reads;
         }
     }
     if (from.Empty())

@@ -405,9 +405,72 @@ TEST(RecordedFrames, StripsDrawnFromFetchedRowsMatchDrawingThem)
     QuadBlit::RegisterFetchRows(nullptr, nullptr, 0);
 }
 
+// The same for a picture drawn larger or smaller, whose strips read rows of
+// their own number and size. At half its size or less it is read where it is,
+// and so are strips that read little of it.
+TEST(RecordedFrames, StripsOfAScaledPictureDrawFromFetchedRows)
+{
+    constexpr int kWide = 200, kHigh = 150, kPicW = 260, kPicH = 170;
+    const std::vector<uint8_t> bytes = Picture(kPicW, kPicH, false, 0x2C51);
+    uint32_t colours[256];
+    for (uint32_t i = 0; i < 256; ++i)
+    {
+        colours[i] = (i * 0x10305u) & 0xFFFFFFu;
+    }
+    struct Case
+    {
+        bool indexed;
+        int x, y, w, h;
+        bool fetched;
+    };
+    for (const Case& c : { Case{ false, -31, -7, 431, 290, true }, Case{ false, 0, 0, 199, 131, true },
+                           Case{ true, -31, -7, 431, 290, true }, Case{ true, -3, -9, 183, 120, true },
+                           Case{ true, -200, -90, 777, 509, false }, Case{ false, 0, 0, 130, 85, false } })
+    {
+        const auto draw = [&](uint8_t* target)
+        {
+            QuadBlit::ClearClipStack();
+            QuadBlit::Source s = QuadBlit::MakeSource(
+                bytes.data(), kPicW, kPicH, c.indexed ? QuadBlit::PixelLayout::Index8() : QuadBlit::PixelLayout::RGB565());
+            s.palette = c.indexed ? colours : nullptr;
+            QuadBlit::BlitScaled(s, target, kWide, kHigh, Deki::ColorFormat::RGB888, c.x, c.y, c.w, c.h);
+            // A part of it over it again, as bright as it is.
+            QuadBlit::PushClipRect(40, 30, 90, 75);
+            QuadBlit::BlitScaled(s, target, kWide, kHigh, Deki::ColorFormat::RGB888, c.x, c.y, c.w, c.h, 200, 90, 255);
+            QuadBlit::PopClipRect();
+        };
+        std::vector<uint8_t> expected(static_cast<size_t>(kWide) * kHigh * 3, 0);
+        draw(expected.data());
+        std::vector<uint8_t> stand(expected.size(), 0);
+        ASSERT_TRUE(QuadBlit::BeginRecording(stand.data(), kWide, kHigh, Deki::ColorFormat::RGB888));
+        draw(stand.data());
+        const QuadBlit::RecordedFrame* rec = QuadBlit::EndRecording();
+        ASSERT_NE(rec, nullptr);
+        for (const bool blank : { false, true })
+        {
+            s_Fetcher = Fetcher{};
+            s_Fetcher.blank = blank;
+            QuadBlit::RegisterFetchRows(&Fetch, &FetchDone, 1000);
+            std::vector<uint8_t> frame(expected.size(), 0);
+            constexpr int kRows = 16;
+            QuadBlit::FetchStrip(*rec, Deki::Rect{ 0, 0, kWide, kRows });
+            for (int top = 0; top < kHigh; top += kRows)
+            {
+                const Deki::Rect next{ 0, top + kRows, kWide, std::min(kHigh, top + 2 * kRows) };
+                QuadBlit::PlayStrip(*rec, &frame[static_cast<size_t>(top) * kWide * 3], top, std::min(kHigh, top + kRows),
+                                    0, kWide, next.Empty() ? nullptr : &next, nullptr, nullptr);
+            }
+            QuadBlit::RegisterFetchRows(nullptr, nullptr, 0);
+            EXPECT_EQ(s_Fetcher.started > 0, c.fetched) << c.w << " wide";
+            // Zeros brought instead show that it is them that are drawn.
+            EXPECT_EQ(frame == expected, !blank || !c.fetched) << c.w << " wide" << (blank ? ", blank" : "");
+        }
+    }
+}
+
 // Rows fetched for one blit serve any other that reads the same ones: a part
-// of the picture drawn over it again. One that reads past them, another
-// picture and one scaled read their own.
+// of the picture drawn over it again, larger too. One that reads past them and
+// another picture read their own.
 TEST(RecordedFrames, FetchedRowsServeEveryBlitThatReadsThem)
 {
     constexpr int kWide = 120, kHigh = 24, kPicW = 200, kPicH = 60;
@@ -435,7 +498,7 @@ TEST(RecordedFrames, FetchedRowsServeEveryBlitThatReadsThem)
                            Case{ "left of what is shown", true, 20, 15, 30, 8, 20, 5, 1, false },
                            Case{ "below what is shown", true, 60, 30, 30, 8, 20, 5, 1, false },
                            Case{ "another picture", false, 60, 15, 30, 8, 20, 5, 1, false },
-                           Case{ "twice as large", true, 60, 15, 30, 8, 20, 5, 2, false } })
+                           Case{ "twice as large", true, 60, 15, 30, 8, 20, 5, 2, true } })
     {
         std::vector<uint8_t> stand(static_cast<size_t>(kWide) * kHigh * 2, 0);
         ASSERT_TRUE(QuadBlit::BeginRecording(stand.data(), kWide, kHigh, Deki::ColorFormat::RGB565));
