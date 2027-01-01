@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <chrono>
+#include <cstring>
 #include <optional>
 #include <string>
 
@@ -71,6 +72,31 @@ bool RowToRGBA(const uint8_t* row, int width, uint8_t* out)
         any = any || out[3] != 0;
     }
     return any;
+}
+
+/// Whether a row of a format with alpha is all zero: nothing was drawn into it
+/// since it was cleared. Many times faster than converting it to find out.
+bool IsBlank(const uint8_t* row, size_t bytes)
+{
+    // Eight words at a time, so the compiler can use its vector unit, and a
+    // row that holds something is known soon.
+    constexpr size_t kWords = 8;
+    uint64_t block[kWords];
+    size_t at = 0;
+    for (; at + sizeof(block) <= bytes; at += sizeof(block))
+    {
+        std::memcpy(block, row + at, sizeof(block));
+        uint64_t all = 0;
+        for (const uint64_t word : block)
+        {
+            all |= word;
+        }
+        if (all != 0)
+        {
+            return false;
+        }
+    }
+    return std::all_of(row + at, row + bytes, [](uint8_t b) { return b == 0; });
 }
 
 }  // namespace
@@ -298,6 +324,7 @@ void GLPresenter::StartFrame(int width, int height)
     gl.DepthMask(gl::kTrue);
     gl.Clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
     m_InFrame = true;
+    ++m_FrameCount;
     m_ClearAside = false;
     m_FrameDrawn = false;
 }
@@ -427,7 +454,9 @@ void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::
     }
 
     // To RGBA8, noting the rows that hold anything: a layer of interface over
-    // 3D is mostly transparent, and only its covered rows go up and draw.
+    // 3D is mostly transparent, and only its covered rows go up and draw. Where
+    // the GPU draws the 2D, the buffer is usually blank from top to bottom.
+    const bool hasAlpha = format == Deki::ColorFormat::ARGB8888 || format == Deki::ColorFormat::RGB565A8;
     m_Staging.resize(static_cast<size_t>(width) * height * 4);
     const size_t pitch = Deki::FrameBufferBytes(format, width, 1);
     int first = height, last = -1;
@@ -435,6 +464,16 @@ void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::
     {
         const uint8_t* row = buffer + static_cast<size_t>(y) * pitch;
         uint8_t* out = &m_Staging[static_cast<size_t>(y) * width * 4];
+        if (hasAlpha && IsBlank(row, pitch))
+        {
+            // Above the first covered row nothing goes up; below it, this one
+            // may have covered rows under it.
+            if (last >= 0)
+            {
+                std::memset(out, 0, static_cast<size_t>(width) * 4);
+            }
+            continue;
+        }
         bool any = false;
         switch (format)
         {
@@ -481,12 +520,18 @@ void GLPresenter::PushLayer(const uint8_t* buffer, int width, int height, Deki::
     gl.Disable(gl::SCISSOR_TEST);
     gl.Disable(gl::BLEND);
 
-    const GLenum error = gl.GetError();
+    const GLenum error = FrameError();
     if (error != 0 && !m_ErrorReported)
     {
         m_ErrorReported = true;
         DEKI_LOG_WARNING("OpenGL: OpenGL error 0x%04X composing a layer", error);
     }
+}
+
+unsigned int GLPresenter::FrameError() const
+{
+    constexpr uint32_t kFramesPerCheck = 64;
+    return m_FrameCount % kFramesPerCheck == 1 ? m_Context->Functions().GetError() : 0;
 }
 
 void GLPresenter::Present(const uint8_t* buffer, int width, int height, Deki::ColorFormat format)
@@ -746,7 +791,7 @@ bool GLPresenter::DrawLight2D(const DekiRendering::Lighting2D& lighting)
     // back under it as it is.
     PutClearUnder();
 
-    const GLenum error = gl.GetError();
+    const GLenum error = FrameError();
     if (error != 0 && !m_ErrorReported)
     {
         m_ErrorReported = true;

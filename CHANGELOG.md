@@ -8,6 +8,16 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
+## Unreleased
+
+### Changed
+- **Games in a browser, and every game drawn by the GPU, leave the processor far
+  more idle.** With the 2D on the GPU the frame buffer is usually blank, and all
+  of it was still converted each frame to find that out. Blank rows are now seen
+  as they are, without converting them.
+- OpenGL is asked for errors every 64th frame, and not each one: a browser stops
+  until the GPU has answered.
+
 ## 0.72.0
 
 ### Added

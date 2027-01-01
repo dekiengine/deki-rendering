@@ -116,6 +116,28 @@ TEST(GLPresenter, ATransparentLayerChangesNothing)
     EXPECT_EQ(before, after);
 }
 
+TEST(GLPresenter, BlankRowsBetweenDrawnOnesStayBlank)
+{
+    REQUIRE_PRESENTER(presenter);
+    std::vector<uint8_t> below = Filled(40, 80, 160, 255);
+    // The first layer covers every row; the next only its first and last, at
+    // the last pixel of one. What the first left in between must not show.
+    std::vector<uint8_t> full = Filled(200, 0, 0, 255);
+    std::vector<uint8_t> sparse = Filled(0, 0, 0, 0);
+    Set(sparse, kW - 1, 1, 0, 252, 0, 255);
+    Set(sparse, 0, kH - 2, 0, 0, 248, 255);
+    presenter->PushLayer(full.data(), kW, kH, Deki::ColorFormat::RGB565A8);
+    presenter->PushLayer(below.data(), kW, kH, Deki::ColorFormat::RGB565A8);
+    presenter->PushLayer(sparse.data(), kW, kH, Deki::ColorFormat::RGB565A8);
+    std::vector<uint8_t> frame;
+    ASSERT_TRUE(presenter->ReadFrame(frame));
+    ExpectPixel(frame, kW - 1, 1, 0, 252, 0);
+    ExpectPixel(frame, 0, kH - 2, 0, 0, 248);
+    ExpectPixel(frame, 0, 0, 40, 80, 160);
+    ExpectPixel(frame, kW / 2, kH / 2, 40, 80, 160);
+    ExpectPixel(frame, kW - 1, kH - 1, 40, 80, 160);
+}
+
 TEST(GLPresenter, AFormatWithoutAlphaIsOpaque)
 {
     REQUIRE_PRESENTER(presenter);

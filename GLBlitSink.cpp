@@ -848,7 +848,7 @@ void GLBlitSink::Flush()
     gl.Disable(gl::BLEND);
     m_Stats.draws += static_cast<uint32_t>(m_Runs.size());
 
-    const GLenum error = gl.GetError();
+    const GLenum error = m_Presenter.FrameError();
     if (error != 0 && !m_ErrorReported)
     {
         m_ErrorReported = true;

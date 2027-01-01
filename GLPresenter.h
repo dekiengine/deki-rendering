@@ -182,6 +182,10 @@ private:
     GLuint Compile(GLenum type, const std::string& source, const char* what);
     bool EnsureFrame(int width, int height);
     void StartFrame(int width, int height);
+    /// What OpenGL found wrong, or 0. Asked on the first frame and now and then
+    /// after it: an error stays until it is read, and a browser stops for the
+    /// GPU to answer.
+    unsigned int FrameError() const;
     void ReleaseFrame();
     /// Starts the frame, or starts it over, filled with one opaque colour.
     void ClearFrame(int width, int height, uint8_t r, uint8_t g, uint8_t b);
@@ -234,6 +238,7 @@ private:
     // or whoever bound it (BindFrame).
     bool m_FrameDrawn = false;
     bool m_ErrorReported = false;
+    uint32_t m_FrameCount = 0;
 
     std::vector<uint8_t> m_Staging;  // a layer's rows as RGBA8, premultiplied
 
