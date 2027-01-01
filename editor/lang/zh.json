@@ -241,5 +241,16 @@
     "What the code counted with RenderProfiler::Count, in the frames measured.": "代码在所测量的帧中用 RenderProfiler::Count 统计的内容。",
     "Counter": "计数器",
     "A Frame": "每帧",
-    "In All": "合计"
+    "In All": "合计",
+    "A development build on a board (build_firmware with development). It draws the frame whole, strips or not, and sends it as it draws: the CPU times are the board's own. Close the Serial Monitor first.": "开发板上的开发版构建（带 development 的 build_firmware）。无论是否使用条带，它都整帧绘制，并边绘制边发送：CPU 时间是开发板自己的。请先关闭串口监视器。",
+    "A development build on the device, reached over SSH like an install, or a board's serial port (COM7, /dev/ttyACM0).": "设备上的开发版构建，像安装时一样通过 SSH 连接，或开发板的串口（COM7、/dev/ttyACM0）。",
+    "Asking the board for a frame.": "正在向开发板请求一帧。",
+    "Receiving the board's frame, step by step as it draws it: %.1f MB so far.": "正在逐步接收开发板绘制的帧：目前 %.1f MB。",
+    "Talking to the board": "正在与开发板通信",
+    "The board is paused on a frame": "开发板已暂停在一帧上",
+    "Ready: take a frame": "就绪：可以获取一帧",
+    "Changes On Two Cores": "用两个核心绘制变化",
+    "Ortho Least Width": "正交最小宽度",
+    "The least world it shows across. A screen too narrow for that at the Ortho Height shows it all smaller, with more above and below, where it would cut the sides off. So one layout fits screens of other shapes whole. 0: the width only follows the screen.": "横向至少显示的世界宽度。如果屏幕太窄，在正交高度下放不下这个宽度，就会把整体缩小显示，上下露出更多，而不是切掉两侧。这样一个布局可以完整适应其他形状的屏幕。0：宽度只跟随屏幕。",
+    "With redrawing only what changed, draw those parts on two cores where the board has one to spare (an ESP32-P4), as whole frames are: almost twice as fast when a large part of the screen moves. Off by default, since on a panel whose backlight shares the board's power, two cores working in turns can make its brightness flicker. A monitor over HDMI has no such light.": "在只重绘变化部分时，如果开发板有空闲核心（ESP32-P4），这些部分也像整帧一样用两个核心绘制：屏幕大部分在动时快将近一倍。默认关闭，因为在背光与开发板共用电源的面板上，两个核心轮流工作会让亮度闪烁。通过 HDMI 连接的显示器没有这个问题。"
 }

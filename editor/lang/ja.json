@@ -241,5 +241,16 @@
     "What the code counted with RenderProfiler::Count, in the frames measured.": "計測したフレームで、コードが RenderProfiler::Count で数えたものです。",
     "Counter": "カウンター",
     "A Frame": "1 フレーム",
-    "In All": "合計"
+    "In All": "合計",
+    "A development build on a board (build_firmware with development). It draws the frame whole, strips or not, and sends it as it draws: the CPU times are the board's own. Close the Serial Monitor first.": "ボード上の開発ビルド (development を付けた build_firmware) です。ストリップかどうかにかかわらずフレーム全体を描き、描きながら送るので、CPU 時間はボード自身の値です。先にシリアルモニターを閉じてください。",
+    "A development build on the device, reached over SSH like an install, or a board's serial port (COM7, /dev/ttyACM0).": "デバイス上の開発ビルドにインストールと同じく SSH で接続するか、ボードのシリアルポート (COM7、/dev/ttyACM0) を指定します。",
+    "Asking the board for a frame.": "ボードにフレームを要求しています。",
+    "Receiving the board's frame, step by step as it draws it: %.1f MB so far.": "ボードが描くフレームを 1 ステップずつ受信しています: 現在 %.1f MB。",
+    "Talking to the board": "ボードと通信中",
+    "The board is paused on a frame": "ボードはフレームで一時停止中です",
+    "Ready: take a frame": "準備完了: フレームを取得できます",
+    "Changes On Two Cores": "変化を 2 コアで描画",
+    "Ortho Least Width": "平行投影の最小の幅",
+    "The least world it shows across. A screen too narrow for that at the Ortho Height shows it all smaller, with more above and below, where it would cut the sides off. So one layout fits screens of other shapes whole. 0: the width only follows the screen.": "横方向に必ず映すワールドの幅です。平行投影の高さのままではそれが入らない細い画面では、両端を切る代わりに全体を小さく映し、上下が広くなります。1 つのレイアウトが、形の違う画面にも丸ごと収まります。0 なら幅は画面に合わせるだけです。",
+    "With redrawing only what changed, draw those parts on two cores where the board has one to spare (an ESP32-P4), as whole frames are: almost twice as fast when a large part of the screen moves. Off by default, since on a panel whose backlight shares the board's power, two cores working in turns can make its brightness flicker. A monitor over HDMI has no such light.": "変わったところだけを描き直すときに、余っているコアのあるボード (ESP32-P4) では、フレーム全体のときと同じくその部分も 2 つのコアで描きます。画面の大部分が動くときに 2 倍近く速くなります。既定ではオフです。バックライトがボードと電源を共有するパネルでは、2 つのコアが交互に働くと明るさがちらつくことがあるためです。HDMI のモニターにはその心配はありません。"
 }
