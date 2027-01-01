@@ -36,10 +36,10 @@ var NAVTREE =
       [ "렌더링 설정", "index.html#s-rendering-settings", null ]
     ] ],
     [ "변경 내역", "index.html#changelog", [
-      [ "0.72.0", "index.html#autotoc_md0", null ],
-      [ "Added", "index.html#autotoc_md1", null ],
-      [ "Changed", "index.html#autotoc_md2", null ],
-      [ "0.71.0", "index.html#autotoc_md3", null ],
+      [ "0.72.2", "index.html#autotoc_md0", null ],
+      [ "Changed", "index.html#autotoc_md1", null ],
+      [ "0.72.0", "index.html#autotoc_md2", null ],
+      [ "Added", "index.html#autotoc_md3", null ],
       [ "Changed", "index.html#autotoc_md4", null ]
     ] ]
   ] ]

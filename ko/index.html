@@ -84,7 +84,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.72.1</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.72.2</span>
    </div>
    <div id="projectbrief">Deki 패키지 레퍼런스</div>
   </td>
@@ -142,7 +142,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>핵심 렌더링 파이프라인: 카메라, 렌더 시스템, 표준 2D 렌더러, QuadBlit, 렌더 패스, 정렬.</p>
-<p>저장소: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 최신 릴리스: 0.72.0 · 엔진 0.50.0 이상 필요</p>
+<p>저장소: <a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 최신 릴리스: 0.72.2 · 엔진 0.50.0 이상 필요</p>
 <p><span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span> 또는 패키지 관리자로 설치합니다. 엔진 자체의 컴포넌트와 C++ API는 <a href="https://dekiengine.github.io/docs/ko/">Deki 문서</a>에 있습니다.</p>
 <p>에디터에는 <b>Rendering</b>(으)로 표시됩니다.</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -274,8 +274,16 @@ ScreenEffect</h2>
 변경 내역</h1>
 <p>변경 내역은 영어로 되어 있습니다.</p>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.72.0</h2>
+0.72.2</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Changed</h2>
+<ul>
+<li><b>Games in a browser, and every game drawn by the GPU, leave the processor far more idle.</b> With the 2D on the GPU the frame buffer is usually blank, and all of it was still converted each frame to find that out. Blank rows are now seen as they are, without converting them.</li>
+<li>OpenGL is asked for errors every 64th frame, and not each one: a browser stops until the GPU has answered.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+0.72.0</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
 Added</h2>
 <ul>
 <li><b>Pictures of 256 colours</b> (<span class="tt">PixelLayout::Index8</span>, <span class="tt">Source::palette</span>): a byte a pixel, a third of the memory of a 24-bit one to keep and to read. Any part of one draws at any size, on every screen format. A chip with a faster way for a row of them registers it (<span class="tt">QuadBlit::RegisterIndexedRow</span>).</li>
@@ -284,7 +292,7 @@ Added</h2>
 <li><b>A pass that writes no pixels itself says so</b> (<span class="tt">RenderPass::DrawsOnlyInBlits</span>). Where all do, no whole frame is kept in memory for recording: 2.7 MB at 1280x720 in 24 bits.</li>
 <li><span class="tt">Upscale.h</span>: pictures drawn as half or a quarter of their pixels and the rest worked out from those, for deki-3d.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
 Changed</h2>
 <ul>
 <li><b>A frame redrawn in part records only that part</b>, from what was found while looking for the changes, so the rest of a full screen costs it nothing.</li>
@@ -294,21 +302,9 @@ Changed</h2>
 <li><b>A chip's blender draws on 24-bit screens too, and in frames drawn on two cores.</b> Fades on a 24-bit screen go to it, as do large 16-bit pictures, which it converts. Frames recorded and played back on two cores never went to it before, on any screen (<span class="tt">QuadBlit::PlayStrip</span>). A platform says that its blender draws RGB888 with the last argument of <span class="tt">RegisterRectBlend</span>, and reads <span class="tt">RectBlend::targetRgb888</span> and <span class="tt">sourceBytes</span>.</li>
 <li><span class="tt">DrawView::fullColour</span> tells content that makes its own pixels whether the frame has 8 bits a colour channel.</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
-0.71.0</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-Changed</h2>
-<ul>
-<li><b>A list that scrolls is moved, not drawn again.</b> 0.70 moved one solid picture that slid (a page). Now every solid picture that moved by the same is moved, each with what lies on it: the tiles or rows of a list. Tiles cut off by the list's own clip move too. On a page of one colour the whole list moves as one block, gaps included, and only what comes into view is drawn; on any other page the gaps are drawn too, and the display has to move several blocks at once (<span class="tt">IScanOrderedDisplay::MoveBlocks</span>, a MIPI-DSI panel today); others get the list drawn as before.</li>
-<li><b>Finding what changed is quicker while things move.</b> A renderer that is where it was but for whole pixels is not measured from its picture again.</li>
-<li><b>The tables a fade is blended with leave internal RAM alone when it is low.</b> On a board with PSRAM they go there once less than 96 KB is free. They are never given back, and took the memory a WiFi driver needs for its packets.</li>
-<li><b>A translucent column stretched across is drawn a row at a time</b> (<span class="tt">Source::stretchWidth</span>): the light along a card's edge, a soft shadow.</li>
-<li><b>A popup opens without drawing the page under it again.</b> Something large that is new on top, see-through or not, is drawn over the frame shown, on a display that can read it back (<span class="tt">IScanOrderedDisplay::ReadShown</span>, a MIPI-DSI panel today). Only where the page changed in the same frame is it drawn too.</li>
-<li>A renderer of your own that moves blocks answers <span class="tt">MovedBlocks</span> (a list) in place of <span class="tt">MovedBlock</span> (one).</li>
-</ul>
 <p>이전 릴리스: <a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a></p>
 <hr  />
-<p>패키지의 리플렉션 데이터에서 생성했습니다(엔진 0.72.1). 속성 이름은 씬 파일에서 쓰는 키입니다. 이름을 바꿔도 별칭이 유지됩니다(<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">호환성</a>). </p>
+<p>패키지의 리플렉션 데이터에서 생성했습니다(엔진 0.72.2). 속성 이름은 씬 파일에서 쓰는 키입니다. 이름을 바꿔도 별칭이 유지됩니다(<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">호환성</a>). </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
