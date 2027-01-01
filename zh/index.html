@@ -84,7 +84,7 @@ window.addEventListener('load', function () {
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.71.1</span>
+   <div id="projectname">deki-rendering<span id="projectnumber">&#160;0.72.0</span>
    </div>
    <div id="projectbrief">Deki 包参考</div>
   </td>
@@ -142,7 +142,7 @@ document.addEventListener('DOMContentLoaded',() => { initNavTree('index.html',''
 <img src="deki-rendering.png" alt=""/>
 </div>
     <p>核心渲染管线：相机、渲染系统、标准 2D 渲染器、QuadBlit、渲染通道和排序。</p>
-<p>仓库：<a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 最新版本：0.71.0 · 需要引擎 0.50.0 或更高版本</p>
+<p>仓库：<a href="https://github.com/dekiengine/deki-rendering">github.com/dekiengine/deki-rendering</a> · 最新版本：0.72.0 · 需要引擎 0.50.0 或更高版本</p>
 <p>使用 <span class="tt">DekiEditor --packages-add deki-rendering &lt;project&gt;</span> 或通过包管理器安装。引擎自身的组件和 C++ API 见 <a href="https://dekiengine.github.io/docs/zh/">Deki 文档</a>。</p>
 <p>在编辑器中显示为 **Rendering**。</p>
 <h1 class="doxsection"><a class="anchor" id="components"></a>
@@ -184,7 +184,7 @@ CameraComponent</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">orthoHeight</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">15</span>  </td><td class="markdownTableBodyNone">0.01 到 100000；单位 m；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">相机从上到下显示的世界范围。每个屏幕都会缩放它以填满自身高度（旁边的 x）。  </td></tr>
 <tr class="markdownTableRowEven">
-<td class="markdownTableBodyNone"><span class="tt">orthoLeastWidth</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">0</span>  </td><td class="markdownTableBodyNone">0 到 100000；单位 m；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">The least world it shows across. A screen too narrow for that at the Ortho Height shows it all smaller, with more above and below, where it would cut the sides off. So one layout fits screens of other shapes whole. 0: the width only follows the screen.  </td></tr>
+<td class="markdownTableBodyNone"><span class="tt">orthoLeastWidth</span>  </td><td class="markdownTableBodyNone">float  </td><td class="markdownTableBodyNone"><span class="tt">0</span>  </td><td class="markdownTableBodyNone">0 到 100000；单位 m；<span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">横向至少显示的世界宽度。如果屏幕太窄，在正交高度下放不下这个宽度，就会把整体缩小显示，上下露出更多，而不是切掉两侧。这样一个布局可以完整适应其他形状的屏幕。0：宽度只跟随屏幕。  </td></tr>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">pixelPerfect</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">false</span>  </td><td class="markdownTableBodyNone"><span class="tt">projection</span> 允许时显示  </td><td class="markdownTableBodyNone">用于像素画。只按整数倍缩放，使每个美术像素在屏幕上大小相同，并让相机和绘制的所有内容都落在整像素上。向下取整：相机显示的范围会比正交高度略多，而小于 1x 的屏幕会被裁剪。  </td></tr>
 <tr class="markdownTableRowEven">
@@ -267,13 +267,36 @@ ScreenEffect</h2>
 <td class="markdownTableBodyNone"><span class="tt">bandRows</span>  </td><td class="markdownTableBodyNone">int32  </td><td class="markdownTableBodyNone"><span class="tt">40</span>  </td><td class="markdownTableBodyNone">2 到 256  </td><td class="markdownTableBodyNone">以条带绘制帧时，每个条带的行数。40 适合大多数屏幕。条带越高，每帧遍历场景的次数越少，但需要更多内部 RAM：一个条带及其两个发送用副本，每个为屏幕宽度 × 此行数 × 每像素 2 字节。  </td></tr>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><span class="tt">redrawChanges</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">false</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">只重绘变化的部分：每帧把每个对象绘制的内容与上一帧比较，只绘制并发送屏幕上不同的部分。什么都没动的帧几乎不花时间。屏幕大部分都在变化时（滚动的摄像机、全屏动画），该帧照常整帧绘制。如果有无法说明自己绘制位置的渲染通道，或有不清屏的摄像机，则每帧都整帧绘制。  </td></tr>
+<tr class="markdownTableRowEven">
+<td class="markdownTableBodyNone"><span class="tt">changesOnTwoCores</span>  </td><td class="markdownTableBodyNone">bool  </td><td class="markdownTableBodyNone"><span class="tt">false</span>  </td><td class="markdownTableBodyNone"></td><td class="markdownTableBodyNone">在只重绘变化部分时，如果开发板有空闲核心（ESP32-P4），这些部分也像整帧一样用两个核心绘制：屏幕大部分在动时快将近一倍。默认关闭，因为在背光与开发板共用电源的面板上，两个核心轮流工作会让亮度闪烁。通过 HDMI 连接的显示器没有这个问题。  </td></tr>
 </table>
 <h1 class="doxsection"><a class="anchor" id="changelog"></a>
 更新日志</h1>
 <p>更新日志为英文。</p>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md0"></a>
-0.71.0</h2>
+0.72.0</h2>
 <h2 class="doxsection"><a class="anchor" id="autotoc_md1"></a>
+Added</h2>
+<ul>
+<li><b>Pictures of 256 colours</b> (<span class="tt">PixelLayout::Index8</span>, <span class="tt">Source::palette</span>): a byte a pixel, a third of the memory of a 24-bit one to keep and to read. Any part of one draws at any size, on every screen format. A chip with a faster way for a row of them registers it (<span class="tt">QuadBlit::RegisterIndexedRow</span>).</li>
+<li><b>Rows brought to fast memory ahead of the CPU</b> (<span class="tt">RegisterFetchRows</span>): while a strip is drawn, a platform's DMA fetches what the next one reads, for every picture that reads it, drawn at its own size or another.</li>
+<li><b>Strips shared by two cores as they come free</b> (<span class="tt">RegisterSharedRows</span>): one core sends the strip before while the other already draws.</li>
+<li><b>A pass that writes no pixels itself says so</b> (<span class="tt">RenderPass::DrawsOnlyInBlits</span>). Where all do, no whole frame is kept in memory for recording: 2.7 MB at 1280x720 in 24 bits.</li>
+<li><span class="tt">Upscale.h</span>: pictures drawn as half or a quarter of their pixels and the rest worked out from those, for deki-3d.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
+Changed</h2>
+<ul>
+<li><b>A frame redrawn in part records only that part</b>, from what was found while looking for the changes, so the rest of a full screen costs it nothing.</li>
+<li>The clear is left out where an opaque picture covers it.</li>
+<li><b>Every picture is drawn fast on every screen.</b> Only 16-bit screens had fast loops for most pictures; 24-bit and 32-bit ones and see-through layers went a pixel at a time. One set of loops now draws any picture format onto any screen format, at any size, turned, flipped, tinted, faded, keyed or dithered. The pixels are the same as before.</li>
+<li><b>Pictures packed as runs, and scaled pictures kept, work on every screen.</b> <span class="tt">QuadBlit::BlitRuns</span> takes the target's format, and <span class="tt">Source::cacheScaled</span> applies to every target and to RGB888 and RGBA8888 pictures. A picture drawn smaller from a smoothed source is now averaged on these too, as it was on 16-bit screens.</li>
+<li><b>A chip's blender draws on 24-bit screens too, and in frames drawn on two cores.</b> Fades on a 24-bit screen go to it, as do large 16-bit pictures, which it converts. Frames recorded and played back on two cores never went to it before, on any screen (<span class="tt">QuadBlit::PlayStrip</span>). A platform says that its blender draws RGB888 with the last argument of <span class="tt">RegisterRectBlend</span>, and reads <span class="tt">RectBlend::targetRgb888</span> and <span class="tt">sourceBytes</span>.</li>
+<li><span class="tt">DrawView::fullColour</span> tells content that makes its own pixels whether the frame has 8 bits a colour channel.</li>
+</ul>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
+0.71.0</h2>
+<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
 Changed</h2>
 <ul>
 <li><b>A list that scrolls is moved, not drawn again.</b> 0.70 moved one solid picture that slid (a page). Now every solid picture that moved by the same is moved, each with what lies on it: the tiles or rows of a list. Tiles cut off by the list's own clip move too. On a page of one colour the whole list moves as one block, gaps included, and only what comes into view is drawn; on any other page the gaps are drawn too, and the display has to move several blocks at once (<span class="tt">IScanOrderedDisplay::MoveBlocks</span>, a MIPI-DSI panel today); others get the list drawn as before.</li>
@@ -283,33 +306,9 @@ Changed</h2>
 <li><b>A popup opens without drawing the page under it again.</b> Something large that is new on top, see-through or not, is drawn over the frame shown, on a display that can read it back (<span class="tt">IScanOrderedDisplay::ReadShown</span>, a MIPI-DSI panel today). Only where the page changed in the same frame is it drawn too.</li>
 <li>A renderer of your own that moves blocks answers <span class="tt">MovedBlocks</span> (a list) in place of <span class="tt">MovedBlock</span> (one).</li>
 </ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md2"></a>
-0.70.0</h2>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md3"></a>
-Added</h2>
-<ul>
-<li><b>A camera can keep a layout whole on a narrower screen</b> (<em>Ortho Least Width</em>): where the width would be cut off at the sides, it is all shown smaller instead. One layout made for 1024x600 then fits 800x480, 480x320 and 320x240. Off (0) by default, so nothing changes by itself.</li>
-<li><b>Pictures with a filter stay smooth when drawn smaller, on a board too.</b> An image set to <em>Bilinear</em> or <em>Trilinear</em> is averaged down to the size it is drawn at, so an icon's thin lines no longer come out broken. It is done once for each size and kept. Images set to <em>Point</em> (pixel art, the default) are drawn as before.</li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md4"></a>
-Changed</h2>
-<ul>
-<li><b>A page that slides is moved, not drawn again.</b> When a solid picture is drawn as before but some whole pixels away (a sheet sliding over a page), a display that can copy from the frame it shows moves those pixels, and only the edge that comes into view is drawn.</li>
-<li><b>What is covered does not count as changed.</b> A change that a solid picture drawn later hides whole is not drawn: switching a page off or on under another costs nothing.</li>
-<li><b>A scrolling list no longer redraws the whole screen.</b> Changed areas that overlap were counted twice towards "most of the screen changed".</li>
-<li><b>Smaller copies of pictures are kept half an hour</b> after they are last drawn, and made several times faster on a board; a page come back to no longer stalls while they are made again.</li>
-<li>Filling a row with one colour and drawing turned pictures are faster on 32-bit processors.</li>
-<li><b>What a solid shape hides is not drawn.</b> A filled shape in a solid colour (a card, a panel, a button) now counts as covering what lies behind it, as opaque pictures already did, and is filled instead of read from its mask. A part of the screen wholly under one is not cleared first either. </li>
-</ul>
-<h2 class="doxsection"><a class="anchor" id="autotoc_md5"></a>
-Fixed</h2>
-<ul>
-<li><b>A picture drawn smaller stays rough no more.</b> A filtered picture over 64 x 64 is sampled the first frame it has a size and drawn from its averaged copy after; where only what changed is redrawn, nothing drew it a second time while it sat still, so thin lines stayed uneven. It is now drawn once more, a frame later.</li>
-<li><b>An icon could show another icon's picture on the ESP32-P4.</b> The copy the chip's blender reads outlived the scaled picture it was made from, and was drawn for the next one that got the same memory.</li>
-</ul>
 <p>更早的版本：<a href="https://github.com/dekiengine/deki-rendering/blob/master/CHANGELOG.md">CHANGELOG.md</a></p>
 <hr  />
-<p>由包的反射数据生成（引擎 0.71.1）。属性名就是场景文件中使用的键。重命名后会保留别名（<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">兼容性</a>）。 </p>
+<p>由包的反射数据生成（引擎 0.72.0）。属性名就是场景文件中使用的键。重命名后会保留别名（<a href="https://github.com/dekiengine/deki-editor/blob/master/COMPATIBILITY.md">兼容性</a>）。 </p>
 </div></div><!-- PageDoc -->
 <a href="doxygen_crawl.html"></a>
 </div><!-- contents -->
