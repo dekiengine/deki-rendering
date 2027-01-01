@@ -8,7 +8,7 @@ breaking change bumps the minor across the editor, the engine and every
 package together, so a package with no changes of its own is still released
 alongside one that has them.
 
-## Unreleased
+## 0.72.0
 
 ### Added
 - **Pictures of 256 colours** (`PixelLayout::Index8`, `Source::palette`): a byte
